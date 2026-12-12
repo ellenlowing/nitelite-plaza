@@ -1,0 +1,513 @@
+import * as THREE from 'three/webgpu';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
+
+const statusEl = document.getElementById('status');
+const errEl = document.getElementById('err');
+const params = new URLSearchParams(location.search);
+const DANCER_COUNT = Math.min(Math.max(parseInt(params.get('n') || '1', 10) || 1, 1), 40);
+
+// ---------- tunables ----------
+const WALK_SPEED = 0.75;      // m/s, matched to the walk cycle's stride
+const TURN_SPEED = 7.0;       // rad/s
+const ARRIVE_DIST = 0.06;
+const FADE = 0.25;            // crossfade seconds
+const ROOT_MOTION_KEEP = 0.35; // fraction of the mocap's horizontal drift kept while dancing
+const FLOOR_RADIUS = 9;
+// music + choreography sync
+// defaults come from settings.json (committed with the site); anything saved in this browser wins
+const FILE_DEFAULTS = await fetch('./settings.json', { cache: 'no-store' }).then(r => (r.ok ? r.json() : {})).catch(() => ({}));
+const SAVED = { ...FILE_DEFAULTS, ...JSON.parse(localStorage.getItem('miiSync2') || '{}') };
+const SAVED_CAM = JSON.parse(localStorage.getItem('miiCam') || 'null') || FILE_DEFAULTS.cam || null;
+const BPM = 103, DETECTED_OFFSET = 0.03;      // detected from planet_bump.m4a
+const BEAT = 60 / BPM, BAR = BEAT * 4;
+let startFrame = params.has('start') ? parseInt(params.get('start'), 10) : (SAVED.startFrame ?? 158); // choreography begins here in the mocap
+let endFrameSel = params.has('end') ? parseInt(params.get('end'), 10) : (SAVED.endFrame ?? 463); // last frame of the choreography
+let loopDance = SAVED.loop ?? false;          // false: dance once, then ease back to idle
+const RETURN_TIME = 1.0;                       // seconds for the body to settle from the last dance pose back to idle
+const ENTER_TIME = 0.5;                        // seconds to move from idle into the first dance pose
+const STAGGER = 0.04, MAX_STAGGER = 0.3;       // per-joint delay down the skeleton (torso leads, hands/head follow)
+const SETTLE_K = 7.5;
+const settle = x => 1 - Math.exp(-x) * (1 + x + 0.5 * x * x);        // ease with zero slope at both ends of the blend
+const SETTLE_NORM = settle(SETTLE_K);                          // spring stiffness of the ease (critically damped)
+const MOCAP_BEAT_FRAMES = 18.15;   // the dance's own beat, measured from the mocap (~99 BPM)
+let speed = SAVED.speed ?? (MOCAP_BEAT_FRAMES / (30 * 60 / BPM)); // playback rate that lines the mocap beat up with the song
+let leadBeats = SAVED.lead ?? 0.5;             // dance starts this many beats before the downbeat (0.5 = the "and" count)
+let beatShift = SAVED.beatShift ?? 0;          // which beat of the grid counts as the downbeat (0-3)
+let phrase = SAVED.phrase ?? 0;                // 0/1: which bar of the pair is the "1" of the eight-count
+let nudgeMs = SAVED.nudgeMs ?? 0;              // fine grid shift
+const gridOffset = () => DETECTED_OFFSET + beatShift * BEAT + nudgeMs / 1000;
+const LOOP_BLEND_FRAMES = 10; // blend the end of the loop back into its first pose
+
+// ---------- renderer / scene ----------
+const renderer = new THREE.WebGPURenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true;
+document.body.appendChild(renderer.domElement);
+await renderer.init();
+const backend = renderer.backend?.isWebGPUBackend ? 'WebGPU' : 'WebGL2 (fallback)';
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x9fd8ee);
+scene.fog = new THREE.Fog(0x9fd8ee, 18, 40);
+
+const camera = new THREE.PerspectiveCamera(38, innerWidth / innerHeight, 0.1, 100);
+const ZOOM = parseFloat(params.get('zoom') || '1');
+camera.position.set(0, 0.9 + 5.3 * ZOOM, 9.5 * ZOOM);
+camera.lookAt(0, 0.9, 0);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.target.set(0, 0.9, 0);
+controls.enableDamping = true;
+controls.dampingFactor = 0.08;
+controls.minDistance = 2; controls.maxDistance = 24;
+controls.maxPolarAngle = Math.PI * 0.47;       // keep the camera above the floor
+controls.mouseButtons = { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.PAN };
+if (SAVED_CAM && !params.has('zoom')) { camera.position.fromArray(SAVED_CAM.pos); controls.target.fromArray(SAVED_CAM.target); }
+controls.update();
+const camState = () => ({ pos: camera.position.toArray().map(v => +v.toFixed(3)), target: controls.target.toArray().map(v => +v.toFixed(3)) });
+controls.addEventListener('end', () => localStorage.setItem('miiCam', JSON.stringify(camState())));
+
+// ---------- music clock ----------
+const audio = new Audio('./assets/planet_bump.m4a'); audio.loop = true; audio.preload = 'auto'; audio.volume = 0.8;
+let virtualT = 0;                                   // runs before music starts so the beat grid is continuous
+const musicTime = () => (audio.paused ? virtualT : audio.currentTime);
+const nextBar = t => (Math.floor((t - gridOffset()) / BAR) + 1) * BAR + gridOffset();
+// next moment the choreography may start: `leadBeats` before a downbeat, and far enough ahead for the crossfade
+const EIGHT = BEAT * 8;
+// choreography may only begin `leadBeats` before the "1" of an eight-count, with enough run-up for the crossfade
+const nextDanceStart = t => {
+  const g = gridOffset() + phrase * BAR;
+  const k = Math.ceil((t + leadBeats * BEAT + FADE - g) / EIGHT);
+  return g + k * EIGHT - leadBeats * BEAT;
+};
+
+scene.add(new THREE.HemisphereLight(0xffffff, 0x9fb4c8, 0.9));
+const sun = new THREE.DirectionalLight(0xffffff, 1.7);
+sun.position.set(4, 9, 5);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+Object.assign(sun.shadow.camera, { left: -10, right: 10, top: 10, bottom: -10, near: 1, far: 30 });
+scene.add(sun);
+
+// Plaza floor: pale checker in a disc, like a lobby rug
+function checkerTexture() {
+  const c = document.createElement('canvas'); c.width = c.height = 256;
+  const g = c.getContext('2d');
+  for (let y = 0; y < 2; y++) for (let x = 0; x < 2; x++) {
+    g.fillStyle = (x + y) % 2 ? '#d6e2ee' : '#bccddf';
+    g.fillRect(x * 128, y * 128, 128, 128);
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.repeat.set(FLOOR_RADIUS, FLOOR_RADIUS);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+const floor = new THREE.Mesh(
+  new THREE.CircleGeometry(FLOOR_RADIUS, 64).rotateX(-Math.PI / 2),
+  new THREE.MeshStandardMaterial({ map: checkerTexture(), roughness: 0.9 })
+);
+floor.receiveShadow = true;
+scene.add(floor);
+const rim = new THREE.Mesh(
+  new THREE.RingGeometry(FLOOR_RADIUS, FLOOR_RADIUS + 0.35, 64).rotateX(-Math.PI / 2),
+  new THREE.MeshStandardMaterial({ color: 0x4fb3e6, roughness: 0.6 })
+);
+rim.position.y = 0.002;
+scene.add(rim);
+
+// click marker
+const marker = new THREE.Mesh(
+  new THREE.RingGeometry(0.16, 0.22, 32).rotateX(-Math.PI / 2),
+  new THREE.MeshBasicMaterial({ color: 0xff5a3c, transparent: true, depthWrite: false })
+);
+marker.position.y = 0.01; marker.visible = false;
+scene.add(marker);
+
+const selectRing = new THREE.Mesh(
+  new THREE.RingGeometry(0.42, 0.5, 40).rotateX(-Math.PI / 2),
+  new THREE.MeshBasicMaterial({ color: 0xffd23c, transparent: true, opacity: 0.9, depthWrite: false })
+);
+selectRing.position.y = 0.012;
+scene.add(selectRing);
+
+// ---------- load the Mii ----------
+const gltf = await new GLTFLoader().loadAsync('./assets/mii.glb?v=' + Date.now());
+const clipsByName = Object.fromEntries(gltf.animations.map(c => [c.name, c]));
+
+function prepClips() {
+  const out = {};
+  // walk: trim the duplicated loop frame (frame 31 == frame 1)
+  out.walk = THREE.AnimationUtils.subclip(clipsByName.walk, 'walk', 1, 30, 30);
+  out.walk.duration = 1.0;
+  out.idle = clipsByName.stand;
+  // dances: trim the lead-in, loop it cleanly, pull the root back so dancers stay near where they stopped
+  for (const name of danceNames) out[name] = buildDance(name);
+  return out;
+}
+function buildDance(name) {
+    const src = clipsByName[name];
+    const endFrame = Math.min(endFrameSel, Math.round(src.duration * 30) + 1);
+    const clip = THREE.AnimationUtils.subclip(src, name, startFrame, endFrame, 30);
+    // subclip drops static tracks (hair/face offsets, pickers...) whose keys lie outside the range, which lets those
+    // bones fall back to the model's rest pose and differ from idle/walk. Put them back as constants.
+    const have = new Set(clip.tracks.map(t => t.name));
+    for (const t of src.tracks) {
+      if (have.has(t.name)) continue;
+      const w = t.getValueSize(), v0 = Array.from(t.values.slice(0, w));
+      clip.tracks.push(new t.constructor(t.name, [0, clip.duration], [...v0, ...v0]));
+    }
+    clip.tracks = clip.tracks.filter(t => !t.name.startsWith('Mii Armature.'));
+    for (const t of clip.tracks) {
+      const n = t.times.length, w = t.getValueSize(), v = t.values;
+      if (t.name === 'hip.position') {
+        // centre the dance on where idle holds the hip (so entering/leaving doesn't jump sideways), keep a fraction of the drift
+        let mx = 0, mz = 0; const cnt = v.length / 3;
+        for (let i = 0; i < v.length; i += 3) { mx += v[i]; mz += v[i + 2]; }
+        mx /= cnt; mz /= cnt;
+        const idleHip = clipsByName.stand.tracks.find(t => t.name === 'hip.position');
+        const ix = idleHip ? idleHip.values[0] : 0, iz = idleHip ? idleHip.values[2] : 0;
+        for (let i = 0; i < v.length; i += 3) { v[i] = ix + (v[i] - mx) * ROOT_MOTION_KEEP; v[i + 2] = iz + (v[i + 2] - mz) * ROOT_MOTION_KEEP; }
+      }
+      // blend the last frames toward the first so the loop doesn't pop
+      for (let k = 0; loopDance && k < LOOP_BLEND_FRAMES && k < n - 1; k++) {
+        const i = n - 1 - k, a = 1 - k / LOOP_BLEND_FRAMES;      // a=1 on the final key
+        if (w === 4) {
+          const q0 = new THREE.Quaternion().fromArray(v, 0), q1 = new THREE.Quaternion().fromArray(v, i * 4);
+          q1.slerp(q0, a).toArray(v, i * 4);
+        } else for (let c = 0; c < w; c++) v[i * w + c] += (v[c] - v[i * w + c]) * a;
+      }
+    }
+    return clip;
+}
+const danceNames = Object.keys(clipsByName).filter(n => n.startsWith('dance_'));
+const clips = prepClips();
+
+const scrub = { frame: 158 };
+const _q = new THREE.Quaternion();
+// ---------- dancer ----------
+const angleDiff = (a, b) => Math.atan2(Math.sin(b - a), Math.cos(b - a));
+
+class Dancer {
+  constructor({ position, danceClip = 'dance_1' }) {
+    this.root = new THREE.Group();
+    this.model = SkeletonUtils.clone(gltf.scene);
+    this.root.add(this.model);
+    this.root.position.copy(position);
+    this.model.traverse(o => {
+      if (o.isSkinnedMesh || o.isMesh) {
+        o.frustumCulled = false;
+        const mats = Array.isArray(o.material) ? o.material : [o.material];
+        const transparent = mats.some(m => m.transparent);
+        o.castShadow = !transparent;
+        if (transparent) mats.forEach(m => { m.depthWrite = false; });
+      }
+    });
+    this.mixer = new THREE.AnimationMixer(this.model);
+    this.actions = {
+      idle: this.mixer.clipAction(clips.idle),
+      walk: this.mixer.clipAction(clips.walk),
+      dance: this.mixer.clipAction(clips[danceClip]),
+    };
+    this.danceName = danceClip;
+    this.actions.scrub = this.mixer.clipAction(clipsByName[danceClip]); this.actions.scrub.timeScale = 0;
+    this.danceDur = clips[danceClip].duration;
+    this.actions.dance.timeScale = 0;       // dance time is driven by the music clock, not the mixer
+    this.danceStart = 0; this.waitUntil = null;
+    this.bones = [];
+    this.model.traverse(o => {
+      if (!o.isBone) return;
+      let depth = 0; for (let p = o.parent; p && p !== this.model; p = p.parent) depth++;
+      this.bones.push({ bone: o, depth, root: o.name === 'hip', q: new THREE.Quaternion(), p: new THREE.Vector3(), mq: new THREE.Quaternion(), mp: new THREE.Vector3(), ov: false });
+    });
+    this.tr = null;
+    this.state = null;
+    this.target = null;
+    this.yaw = 0;
+    this.faceYaw = null;
+    this.setState('idle');
+    // remember the exact pose she has on first load, to return to after a dance
+    this.mixer.update(0);
+    for (const b of this.bones) { b.q0 = b.bone.quaternion.clone(); b.p0 = b.bone.position.clone(); b.s0 = b.bone.scale.clone(); }
+    // invisible pick proxy
+    this.hit = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.55, 1.9, 8), new THREE.MeshBasicMaterial({ visible: false }));
+    this.hit.position.y = 0.95; this.hit.userData.dancer = this;
+    this.root.add(this.hit);
+    scene.add(this.root);
+  }
+  setDance(clip) {
+    const st = this.state;
+    this.mixer.stopAllAction();
+    this.mixer.uncacheClip(this.actions.dance.getClip());
+    this.actions.dance = this.mixer.clipAction(clip); this.actions.dance.timeScale = 0;
+    this.danceDur = clip.duration;
+    this.state = null; this.setState(st);
+  }
+  // procedural pose transition: remember the current pose, then each joint springs from it to the new animation
+  snapshot(dur) {
+    for (const b of this.bones) { b.q.copy(b.bone.quaternion); b.p.copy(b.bone.position); }
+    this.tr = { t: 0, dur };
+  }
+  // The mixer only writes a bone when its own cached value changes (static idle tracks never do), so any
+  // override must be undone before the next mixer.update or the bone stays stuck on the overridden value.
+  undoTransition() {
+    for (const b of this.bones) if (b.ov) { b.bone.quaternion.copy(b.mq); b.bone.position.copy(b.mp); b.ov = false; }
+  }
+  applyTransition(dt) {
+    if (!this.tr) return;
+    const tr = this.tr; tr.t += dt;
+    let done = true;
+    for (const b of this.bones) {
+      const delay = Math.min(b.depth * STAGGER, MAX_STAGGER);
+      const u = Math.min(Math.max((tr.t - delay) / tr.dur, 0), 1);
+      if (u < 1) done = false;
+      const e = u >= 1 ? 1 : settle(SETTLE_K * u) / SETTLE_NORM;   // smooth settle, normalised to land exactly on 1
+      if (e >= 1) continue;
+      _q.copy(b.bone.quaternion);
+      b.mq.copy(b.bone.quaternion); b.mp.copy(b.bone.position); b.ov = true;
+      b.bone.quaternion.copy(b.q).slerp(_q, e);
+      b.bone.position.copy(b.p).lerp(b.mp, e);   // blend from the snapshot toward the live (un-overridden) position; all joints so nothing pops
+    }
+    if (done) this.tr = null;
+  }
+  setState(next, fade = FADE, soft = 0) {
+    if (this.state === next) return;
+    if (soft) this.snapshot(soft);
+    if (next === 'idle' && this.state === 'dance') {          // back to the original standing pose
+      this.mixer.stopAllAction();
+      for (const b of this.bones) { b.bone.quaternion.copy(b.q0); b.bone.position.copy(b.p0); b.bone.scale.copy(b.s0); }
+    }
+    const prev = this.actions[this.state], cur = this.actions[next];
+    if (prev && soft) prev.stop();                         // hard switch: stop the old action first
+    cur.reset().setEffectiveWeight(1).setEffectiveTimeScale(next === 'dance' ? 0 : 1).play();
+    if (prev && !soft) prev.crossFadeTo(cur, fade, false);
+    this.state = next;
+  }
+  walkTo(point) {
+    this.target = point.clone().setY(0);
+    this.faceYaw = null; this.waitUntil = null;
+    this.setState('walk');
+  }
+  update(dt) {
+    if (this.waitUntil !== null && (musicTime() >= this.waitUntil || musicTime() < this.waitUntil - 2 * BAR)) { this.waitUntil = null; this.setState('dance', FADE, ENTER_TIME); }
+    if (this.state === 'scrub') this.actions.scrub.time = scrub.frame / 30;
+    if (this.state === 'dance') {
+      const loop = this.danceDur / speed;     // real seconds one pass of the choreography takes
+      const el = musicTime() - this.danceStart;
+      if (loopDance) {
+        const ph = ((el % loop) + loop) % loop;
+        this.actions.dance.time = (ph / loop) * this.danceDur;
+        this.danceFrac = ph / loop;
+      } else if (el >= loop || el < -2 * BAR) {
+        this.setState('idle', FADE, RETURN_TIME);           // choreography finished: ease the last pose back to idle
+        this.danceFrac = 1;
+      } else {
+        const f = Math.max(0, el) / loop;
+        this.actions.dance.time = f * this.danceDur;
+        this.danceFrac = f;
+      }
+    }
+    this.undoTransition();
+    this.mixer.update(dt);
+    this.applyTransition(dt);
+    if (this.state === 'walk' && this.target) {
+      const d = this.target.clone().sub(this.root.position); d.y = 0;
+      const dist = d.length();
+      if (dist < ARRIVE_DIST) {
+        this.target = null;
+        // arrive: turn to face the camera, then dance
+        const toCam = camera.position.clone().sub(this.root.position);
+        this.faceYaw = Math.atan2(toCam.x, toCam.z);
+        // wait (idle) for the next bar line, then launch the choreography on the one
+        this.setState('idle');
+        this.danceStart = nextDanceStart(musicTime());
+        this.waitUntil = this.danceStart - ENTER_TIME;
+      } else {
+        const want = Math.atan2(d.x, d.z);          // the model faces +Z
+        const diff = angleDiff(this.yaw, want);
+        const step = Math.sign(diff) * Math.min(Math.abs(diff), TURN_SPEED * dt);
+        this.yaw += step;
+        // walk only once mostly facing the target
+        const align = Math.max(0, Math.cos(angleDiff(this.yaw, want)));
+        const move = Math.min(dist, WALK_SPEED * dt * align * align);
+        this.root.position.addScaledVector(d.normalize(), move);
+        this.actions.walk.timeScale = 0.4 + 0.6 * align;
+      }
+    } else if (this.faceYaw !== null) {
+      const diff = angleDiff(this.yaw, this.faceYaw);
+      this.yaw += Math.sign(diff) * Math.min(Math.abs(diff), TURN_SPEED * 0.6 * dt);
+    }
+    this.root.rotation.y = this.yaw;
+  }
+}
+
+// spawn
+const dancers = [];
+for (let i = 0; i < DANCER_COUNT; i++) {
+  const a = (i / DANCER_COUNT) * Math.PI * 2, r = DANCER_COUNT === 1 ? 0 : 2 + (i % 3) * 1.3;
+  dancers.push(new Dancer({ position: new THREE.Vector3(Math.sin(a) * r, 0, Math.cos(a) * r) }));
+}
+let selected = dancers[0];
+
+// ---------- input ----------
+const raycaster = new THREE.Raycaster();
+const ndc = new THREE.Vector2();
+const groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+let markerAge = 0;
+
+let downX = 0, downY = 0;
+renderer.domElement.addEventListener('pointerdown', ev => { downX = ev.clientX; downY = ev.clientY; });
+renderer.domElement.addEventListener('pointerup', ev => {
+  if (ev.button !== 0 || Math.hypot(ev.clientX - downX, ev.clientY - downY) > 5) return;   // a drag orbits the camera
+  ndc.set((ev.clientX / innerWidth) * 2 - 1, -(ev.clientY / innerHeight) * 2 + 1);
+  raycaster.setFromCamera(ndc, camera);
+  const hits = raycaster.intersectObjects(dancers.map(d => d.hit), false);
+  if (hits.length) { selected = hits[0].object.userData.dancer; return; }
+  const p = new THREE.Vector3();
+  if (!raycaster.ray.intersectPlane(groundPlane, p)) return;
+  const r = Math.hypot(p.x, p.z);
+  if (r > FLOOR_RADIUS - 0.4) p.multiplyScalar((FLOOR_RADIUS - 0.4) / r);
+  selected.walkTo(p);
+  marker.position.set(p.x, 0.01, p.z); marker.visible = true; markerAge = 0;
+});
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+// ---------- loop ----------
+const clock = new THREE.Clock();
+let fpsAcc = 0, fpsN = 0;
+renderer.setAnimationLoop(() => {
+  const dt = Math.min(clock.getDelta(), 0.05);
+  if (audio.paused) virtualT += dt;
+  controls.update();
+  syncUI.tick();
+  for (const d of dancers) d.update(dt);
+  selectRing.position.x = selected.root.position.x;
+  selectRing.position.z = selected.root.position.z;
+  markerAge += dt;
+  if (marker.visible) {
+    const s = 1 + 0.15 * Math.sin(markerAge * 8);
+    marker.scale.set(s, s, s);
+    if (selected.state !== 'walk') marker.visible = false;
+  }
+  renderer.render(scene, camera);
+  fpsAcc += dt; fpsN++;
+  if (fpsAcc > 0.5) { statusEl.textContent = `${backend} · ${DANCER_COUNT} dancer${DANCER_COUNT > 1 ? 's' : ''} · ${Math.round(fpsN / fpsAcc)} fps · ${selected.state}`; fpsAcc = fpsN = 0; }
+});
+
+// ---------- music button ----------
+const musicBtn = document.getElementById('music');
+musicBtn.addEventListener('click', async () => {
+  if (audio.paused) {
+    audio.currentTime = virtualT % (audio.duration || 144.5);   // continue from the current beat position
+    try { await audio.play(); musicBtn.textContent = '♪ Pause music'; } catch (e) { console.warn(e); }
+  } else {
+    virtualT = audio.currentTime; audio.pause(); musicBtn.textContent = '♪ Play music';
+  }
+});
+addEventListener('keydown', e => { if (e.code === 'Space') { e.preventDefault(); musicBtn.click(); } });
+// pause the music when the tab/pane is hidden or closed
+const pauseMusic = () => { if (!audio.paused) musicBtn.click(); };
+document.addEventListener('visibilitychange', () => { if (document.hidden) pauseMusic(); });
+addEventListener('pagehide', pauseMusic);
+
+// ---------- sync tools panel ----------
+const $ = id => document.getElementById(id);
+const RAW_LAST = Math.round(clipsByName[danceNames[0]].duration * 30) + 1;
+const save = () => localStorage.setItem('miiSync2', JSON.stringify({ startFrame, endFrame: endFrameSel, loop: loopDance, speed, lead: leadBeats, phrase, beatShift, nudgeMs }));
+function rebuildDances() {
+  for (const n of danceNames) clips[n] = buildDance(n);
+  for (const d of dancers) d.setDance(clips[d.danceName]);
+}
+function refreshLabels() {
+  $('eSlider').value = endFrameSel; $('eVal').textContent = endFrameSel; $('loopOn').checked = loopDance;
+  $('fSlider').value = startFrame; $('fVal').textContent = startFrame; $('phVal').textContent = phrase ? 'eight starts on bar 2 of the pair' : 'eight starts on bar 1 of the pair';
+  $('bVal').textContent = `downbeat = grid beat ${beatShift + 1}`;
+  $('nudge').value = nudgeMs; $('nVal').textContent = `${nudgeMs > 0 ? '+' : ''}${nudgeMs} ms`;
+  $('speed').value = speed * 100; $('sVal').textContent = `${(speed * 100).toFixed(1)}%`;
+  $('lead').value = leadBeats; $('lVal').textContent = leadBeats === 0 ? 'on the 1' : `${leadBeats} beat${leadBeats === 1 ? '' : 's'} early`;
+  const beats = (endFrameSel - startFrame) / (30 * BEAT * speed);
+  $('lenVal').textContent = `${beats.toFixed(1)} beats = ${(beats / 8).toFixed(2)} eight-counts (target 2.00)`;
+  $('beatVal').textContent = `1 beat = ${(30 * BEAT * speed).toFixed(2)} mocap frames`;
+  save();
+}
+function setStart(f) {
+  startFrame = Math.min(Math.max(Math.round(f), 1), endFrameSel - 30);
+  scrub.frame = startFrame; refreshLabels(); rebuildDances();
+}
+function setEnd(f) {
+  endFrameSel = Math.min(Math.max(Math.round(f), startFrame + 30), RAW_LAST);
+  scrub.frame = endFrameSel; refreshLabels(); rebuildDances();
+}
+function shiftGrid(fn) {            // keep already-dancing dancers in step with the moved grid
+  const before = gridOffset(); fn(); const delta = gridOffset() - before;
+  for (const d of dancers) d.danceStart += delta;
+  refreshLabels();
+}
+$('fSlider').addEventListener('input', e => setStart(+e.target.value));
+document.querySelectorAll('#tools button[data-f]').forEach(b => b.addEventListener('click', () => setStart(startFrame + +b.dataset.f)));
+$('scrubOn').addEventListener('change', e => {
+  scrub.frame = startFrame;
+  if (e.target.checked) selected.setState('scrub'); else selected.setState('idle');
+});
+$('useCur').addEventListener('click', () => {
+  if (selected.state !== 'dance') return;
+  setStart(startFrame + selected.danceFrac * (endFrameSel - startFrame));
+});
+$('eSlider').addEventListener('input', e => setEnd(+e.target.value));
+document.querySelectorAll('#tools button[data-e]').forEach(b => b.addEventListener('click', () => setEnd(endFrameSel + +b.dataset.e)));
+$('useCurEnd').addEventListener('click', () => { if (selected.state === 'dance') setEnd(startFrame + selected.danceFrac * (endFrameSel - startFrame)); });
+$('loopOn').addEventListener('change', e => { loopDance = e.target.checked; refreshLabels(); rebuildDances(); });
+$('phraseFlip').addEventListener('click', () => { phrase = 1 - phrase; lastBeat = null; refreshLabels(); });
+$('bPrev').addEventListener('click', () => shiftGrid(() => { beatShift = (beatShift + 3) % 4; }));
+$('bNext').addEventListener('click', () => shiftGrid(() => { beatShift = (beatShift + 1) % 4; }));
+$('nudge').addEventListener('input', e => shiftGrid(() => { nudgeMs = +e.target.value; }));
+$('speed').addEventListener('input', e => { speed = +e.target.value / 100; refreshLabels(); });
+$('speedAuto').addEventListener('click', () => { speed = MOCAP_BEAT_FRAMES / (30 * BEAT); refreshLabels(); });
+$('lead').addEventListener('input', e => { leadBeats = +e.target.value; refreshLabels(); });
+$('fit16').addEventListener('click', () => setEnd(startFrame + 16 * 30 * BEAT * speed));
+const toggleTools = () => { const t = $('tools'); t.style.display = t.style.display === 'block' ? 'none' : 'block'; };
+$('toolsBtn').addEventListener('click', toggleTools);
+addEventListener('keydown', e => { if (e.code === 'KeyD' && !e.metaKey && !e.ctrlKey) toggleTools(); });
+
+let actx = null, lastBeat = null, readoutT = 0;
+function click(freq) {
+  actx ??= new AudioContext();
+  const o = actx.createOscillator(), g = actx.createGain();
+  o.frequency.value = freq; o.connect(g); g.connect(actx.destination);
+  g.gain.setValueAtTime(0.25, actx.currentTime); g.gain.exponentialRampToValueAtTime(0.001, actx.currentTime + 0.06);
+  o.start(); o.stop(actx.currentTime + 0.07);
+}
+const syncUI = {
+  tick() {
+    if ($('tools').style.display !== 'block') return;
+    const t = musicTime(), bi = Math.floor((t - gridOffset()) / BEAT);
+    if (bi !== lastBeat) {
+      lastBeat = bi; const n = (((bi - phrase * 4) % 8) + 8) % 8;     // count 0..7 within the eight
+      [...$('beats').children].forEach((el, k) => { el.className = k === n ? (n === 0 ? 'on down' : n === 4 ? 'on mid' : 'on') : ''; });
+      if ($('metro').checked) click(n === 0 ? 1800 : n === 4 ? 1350 : 1000);
+    }
+    if (performance.now() - readoutT > 100) {
+      readoutT = performance.now();
+      const d = selected;
+      $('readout').textContent = d.state === 'dance'
+        ? `mocap frame ${Math.round(startFrame + d.danceFrac * (endFrameSel - startFrame))} · ${Math.floor(d.danceFrac * 100)}%`
+        : d.state === 'scrub' ? `frozen on mocap frame ${scrub.frame}` : `state: ${d.state}`;
+    }
+  },
+};
+refreshLabels();
+window.dancers = dancers; window.THREE_ = THREE; // debug handles
+
+// ---------- copy settings (to paste into settings.json) ----------
+$('copySettings').addEventListener('click', async () => {
+  const out = JSON.stringify({ startFrame, endFrame: endFrameSel, loop: loopDance, speed: +speed.toFixed(5), lead: leadBeats, phrase, beatShift, nudgeMs, cam: camState() }, null, 2);
+  $('settingsOut').value = out; $('settingsOut').style.display = 'block';
+  try { await navigator.clipboard.writeText(out); $('copySettings').textContent = 'Copied ✓'; } catch { $('settingsOut').select(); }
+  setTimeout(() => { $('copySettings').textContent = 'Copy settings'; }, 2000);
+});
