@@ -25,6 +25,8 @@ const BEAT = 60 / BPM, BAR = BEAT * 4;
 let startFrame = params.has('start') ? parseInt(params.get('start'), 10) : (SAVED.startFrame ?? 158); // choreography begins here in the mocap
 let endFrameSel = params.has('end') ? parseInt(params.get('end'), 10) : (SAVED.endFrame ?? 463); // last frame of the choreography
 let syncEnd = SAVED.syncEnd ?? 463;            // where the music-synced choreography ends; frames after it up to endFrame are a cooldown
+let introFrom = SAVED.introFrom ?? 8;           // first mocap frame of the run-up (frames before it are skipped, e.g. the T-pose)
+let intro = SAVED.intro ?? true;                // play the mocap frames before startFrame as a run-up that lands on the synced start
 let wander = SAVED.wander ?? true;              // after the dance, walk to a random nearby spot (and dance again on arrival)
 const WANDER_MIN = 1.5, WANDER_MAX = 3.5;      // metres
 let loopDance = SAVED.loop ?? false;          // false: dance once, then ease back to idle
@@ -82,6 +84,9 @@ const musicTime = () => (audio.paused ? virtualT : audio.currentTime);
 const nextBar = t => (Math.floor((t - gridOffset()) / BAR) + 1) * BAR + gridOffset();
 // next moment the choreography may start: `leadBeats` before a downbeat, and far enough ahead for the crossfade
 const EIGHT = BEAT * 8;
+const clipStartFrame = () => (intro ? Math.min(Math.max(1, introFrom), startFrame) : startFrame);   // mocap frame the built clip begins on
+const introClip = () => (startFrame - clipStartFrame()) / 30;       // seconds of mocap before the synced start
+const introReal = () => introClip();                                          // run-up plays at the mocap's own speed (1x), so it is not part of the music fit
 // choreography may only begin `leadBeats` before the "1" of an eight-count, with enough run-up for the crossfade
 const nextDanceStart = t => {
   const g = gridOffset() + phrase * BAR;
@@ -184,7 +189,8 @@ function prepClips() {
 function buildDance(name) {
     const src = clipsByName[name];
     const endFrame = Math.min(endFrameSel, Math.round(src.duration * 30) + 1);
-    const clip = THREE.AnimationUtils.subclip(src, name, startFrame, endFrame, 30);
+    const clipStart = clipStartFrame();
+    const clip = THREE.AnimationUtils.subclip(src, name, clipStart, endFrame, 30);
     // subclip drops static tracks (hair/face offsets, pickers...) whose keys lie outside the range, which lets those
     // bones fall back to the model's rest pose and differ from idle/walk. Put them back as constants.
     const have = new Set(clip.tracks.map(t => t.name));
@@ -462,19 +468,21 @@ class Dancer {
     if (this.waitUntil !== null && (musicTime() >= this.waitUntil || musicTime() < this.waitUntil - 2 * BAR)) { this.waitUntil = null; this.setState('dance', FADE, ENTER_TIME); }
     if (this.state === 'scrub') this.actions.scrub.time = scrub.frame / 30;
     if (this.state === 'dance') {
-      const loop = this.danceDur / speed;     // real seconds one pass of the choreography takes
-      const el = musicTime() - this.danceStart;
+      const S = introClip();
+      const loop = (this.danceDur - S) / speed;   // real seconds from the synced start to the end of the clip
+      const el = musicTime() - this.danceStart;   // 0 = the synced start; negative = the run-up before it
       if (loopDance) {
         const ph = ((el % loop) + loop) % loop;
-        this.actions.dance.time = (ph / loop) * this.danceDur;
+        this.actions.dance.time = Math.min(this.danceDur, S + ph * speed);
         this.danceFrac = ph / loop;
-      } else if (el >= loop || el < -2 * BAR) {
+      } else if (el >= loop || el < -(introReal() + 2 * BAR)) {
         this.danceFrac = 1;                                  // choreography finished
         if (wander) this.wanderOff(); else this.setState('idle', FADE, RETURN_TIME);   // walk off, or settle back to idle
       } else {
-        const f = Math.max(0, el) / loop;
-        this.actions.dance.time = f * this.danceDur;
-        this.danceFrac = f;
+        // before the synced start: original mocap speed; from the synced start on: tempo-fitted speed
+        const tc = el < 0 ? S + Math.max(el, -S) : S + el * speed;
+        this.actions.dance.time = Math.min(this.danceDur, Math.max(0, tc));
+        this.danceFrac = Math.max(0, el) / loop;
       }
     }
     this.undoTransition();
@@ -490,8 +498,8 @@ class Dancer {
         this.faceYaw = Math.atan2(toCam.x, toCam.z);
         // wait (idle) for the next bar line, then launch the choreography on the one
         this.setState('idle');
-        this.danceStart = nextDanceStart(musicTime());
-        this.waitUntil = this.danceStart - ENTER_TIME;
+        this.danceStart = nextDanceStart(musicTime() + introReal());          // leave room for the run-up before the synced start
+        this.waitUntil = this.danceStart - introReal() - ENTER_TIME;
       } else {
         const want = Math.atan2(d.x, d.z);          // the model faces +Z
         const diff = angleDiff(this.yaw, want);
@@ -587,13 +595,13 @@ addEventListener('pagehide', pauseMusic);
 // ---------- sync tools panel ----------
 const $ = id => document.getElementById(id);
 const RAW_LAST = Math.round(clipsByName[danceNames[0]].duration * 30) + 1;
-const save = () => localStorage.setItem('miiSync2', JSON.stringify({ startFrame, endFrame: endFrameSel, syncEnd, loop: loopDance, wander, speed, lead: leadBeats, phrase, beatShift, nudgeMs, footFix, leanFix, travel }));
+const save = () => localStorage.setItem('miiSync2', JSON.stringify({ startFrame, endFrame: endFrameSel, syncEnd, loop: loopDance, intro, introFrom, wander, speed, lead: leadBeats, phrase, beatShift, nudgeMs, footFix, leanFix, travel }));
 function rebuildDances() {
   for (const n of danceNames) clips[n] = buildDance(n);
   for (const d of dancers) d.setDance(clips[d.danceName]);
 }
 function refreshLabels() {
-  $('eSlider').value = endFrameSel; $('eVal').textContent = endFrameSel; $('loopOn').checked = loopDance; $('wanderOn').checked = wander;
+  $('eSlider').value = endFrameSel; $('eVal').textContent = endFrameSel; $('loopOn').checked = loopDance; $('introOn').checked = intro; $('iSlider').value = Math.min(introFrom, startFrame); $('iVal').textContent = Math.min(introFrom, startFrame); $('iSlider').disabled = !intro; $('wanderOn').checked = wander;
   $('fSlider').value = startFrame; $('fVal').textContent = startFrame; $('phVal').textContent = phrase ? 'eight starts on bar 2 of the pair' : 'eight starts on bar 1 of the pair';
   $('bVal').textContent = `downbeat = grid beat ${beatShift + 1}`;
   $('nudge').value = nudgeMs; $('nVal').textContent = `${nudgeMs > 0 ? '+' : ''}${nudgeMs} ms`;
@@ -612,6 +620,10 @@ function setStart(f) {
   startFrame = Math.min(Math.max(Math.round(f), 1), endFrameSel - 30);
   scrub.frame = startFrame; refreshLabels(); rebuildDances();
 }
+function setIntroFrom(f) {
+  introFrom = Math.min(Math.max(Math.round(f), 1), startFrame);
+  scrub.frame = introFrom; refreshLabels(); rebuildDances();
+}
 function setEnd(f) {
   endFrameSel = Math.min(Math.max(Math.round(f), startFrame + 30), RAW_LAST);
   scrub.frame = endFrameSel; refreshLabels(); rebuildDances();
@@ -629,11 +641,15 @@ $('scrubOn').addEventListener('change', e => {
 });
 $('useCur').addEventListener('click', () => {
   if (selected.state !== 'dance') return;
-  setStart(startFrame + selected.danceFrac * (endFrameSel - startFrame));
+  setStart(clipStartFrame() + selected.actions.dance.time * 30);
 });
 $('eSlider').addEventListener('input', e => setEnd(+e.target.value));
 document.querySelectorAll('#tools button[data-e]').forEach(b => b.addEventListener('click', () => setEnd(endFrameSel + +b.dataset.e)));
-$('useCurEnd').addEventListener('click', () => { if (selected.state === 'dance') setEnd(startFrame + selected.danceFrac * (endFrameSel - startFrame)); });
+$('useCurEnd').addEventListener('click', () => { if (selected.state === 'dance') setEnd(clipStartFrame() + selected.actions.dance.time * 30); });
+$('iSlider').addEventListener('input', e => setIntroFrom(+e.target.value));
+document.querySelectorAll('#tools button[data-i]').forEach(b => b.addEventListener('click', () => setIntroFrom(introFrom + +b.dataset.i)));
+$('useCurIntro').addEventListener('click', () => { if (selected.state === 'dance') setIntroFrom(clipStartFrame() + selected.actions.dance.time * 30); });
+$('introOn').addEventListener('change', e => { intro = e.target.checked; save(); rebuildDances(); });
 $('wanderOn').addEventListener('change', e => { wander = e.target.checked; refreshLabels(); });
 $('loopOn').addEventListener('change', e => { loopDance = e.target.checked; refreshLabels(); rebuildDances(); });
 $('phraseFlip').addEventListener('click', () => { phrase = 1 - phrase; lastBeat = null; refreshLabels(); });
@@ -676,7 +692,7 @@ const syncUI = {
       readoutT = performance.now();
       const d = selected;
       $('readout').textContent = d.state === 'dance'
-        ? `mocap frame ${Math.round(startFrame + d.danceFrac * (endFrameSel - startFrame))} · ${Math.floor(d.danceFrac * 100)}%`
+        ? `mocap frame ${Math.round(clipStartFrame() + d.actions.dance.time * 30)} · ${musicTime() < d.danceStart ? 'run-up (not synced)' : `synced from frame ${startFrame}`}`
         : d.state === 'scrub' ? `frozen on mocap frame ${scrub.frame}` : `state: ${d.state}`;
     }
   },
@@ -685,11 +701,25 @@ refreshLabels();
 window.dancers = dancers; window.THREE_ = THREE; // debug handles
 
 // ---------- copy settings (to paste into settings.json) ----------
+const settingsObj = () => ({ startFrame, endFrame: endFrameSel, syncEnd, loop: loopDance, intro, introFrom, wander, speed: +speed.toFixed(5), lead: leadBeats, phrase, beatShift, nudgeMs, footFix, leanFix, travel, cam: camState() });
 $('copySettings').addEventListener('click', async () => {
-  const out = JSON.stringify({ startFrame, endFrame: endFrameSel, syncEnd, loop: loopDance, wander, speed: +speed.toFixed(5), lead: leadBeats, phrase, beatShift, nudgeMs, footFix, leanFix, travel, cam: camState() }, null, 2);
+  const out = JSON.stringify(settingsObj(), null, 2);
   $('settingsOut').value = out; $('settingsOut').style.display = 'block';
   try { await navigator.clipboard.writeText(out); $('copySettings').textContent = 'Copied ✓'; } catch { $('settingsOut').select(); }
   setTimeout(() => { $('copySettings').textContent = 'Copy settings'; }, 2000);
+});
+// write straight into settings.json (needs `python3 serve.py`, which has the save endpoint)
+$('saveSettings').addEventListener('click', async () => {
+  const btn = $('saveSettings'), note = $('saveNote');
+  try {
+    const r = await fetch('/api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(settingsObj()) });
+    const j = await r.json();
+    if (!r.ok || !j.ok) throw new Error(j.error || r.status);
+    btn.textContent = 'Saved ✓'; note.textContent = 'written to settings.json';
+  } catch (e) {
+    btn.textContent = 'Not saved'; note.textContent = 'start the site with: python3 serve.py  (or use Copy settings)';
+  }
+  setTimeout(() => { btn.textContent = 'Save to settings.json'; }, 2500);
 });
 
 

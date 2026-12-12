@@ -1,27 +1,29 @@
 {
-  "startFrame": 153,
+  "startFrame": 152,
   "endFrame": 491,
+  "syncEnd": 463,
   "loop": false,
+  "intro": true,
+  "introFrom": 47,
+  "wander": true,
   "speed": 1.03858,
   "lead": 0.5,
   "phrase": 1,
   "beatShift": 3,
   "nudgeMs": 0,
+  "footFix": 0.85,
+  "leanFix": 0.6,
+  "travel": 0.7,
   "cam": {
     "pos": [
-      0.738,
-      0.804,
-      10.929
+      -7.178,
+      2.878,
+      10.544
     ],
     "target": [
-      0.238,
-      -0.22,
-      0.11
+      2.444,
+      -0.251,
+      0.308
     ]
-  },
-  "syncEnd": 463,
-  "footFix": 0.85,
-  "leanFix": 0.5,
-  "wander": true,
-  "travel": 0.35
+  }
 }

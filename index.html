@@ -58,6 +58,12 @@
   <div class="row"><input id="eSlider" type="range" min="1" max="491" step="1"><b id="eVal" style="min-width:34px;text-align:right"></b></div>
   <div class="row"><button data-e="-10">−10</button><button data-e="-1">−1</button><button data-e="1">+1</button><button data-e="10">+10</button></div>
   <div class="row"><button id="useCurEnd">Use frame she's on now</button></div>
+  <h3>Run-up start frame</h3>
+  <div class="row"><label><input id="introOn" type="checkbox"> play mocap frames before the synced start as a run-up</label></div>
+  <div class="row"><input id="iSlider" type="range" min="1" max="491" step="1"><b id="iVal" style="min-width:34px;text-align:right"></b></div>
+  <div class="row"><button data-i="-10">−10</button><button data-i="-1">−1</button><button data-i="1">+1</button><button data-i="10">+10</button></div>
+  <div class="row"><button id="useCurIntro">Use frame she's on now</button></div>
+  <div class="row" style="opacity:.7">tip: tick “freeze her on this frame” above, then drag this slider to see each frame</div>
   <div class="row"><label><input id="wanderOn" type="checkbox"> after the dance, walk to a new nearby spot</label></div>
   <div class="row"><label><input id="loopOn" type="checkbox"> repeat the dance (otherwise she eases back to idle)</label></div>
 
@@ -85,7 +91,8 @@
   <div id="lenVal"></div>
   <div class="row"><button id="fit16">Set sync end = start + 2 eight-counts</button></div>
   <h3>Save</h3>
-  <div class="row"><button id="copySettings">Copy settings</button><span style="opacity:.6">camera included</span></div>
+  <div class="row"><button id="saveSettings"><b>Save to settings.json</b></button><span id="saveNote" style="opacity:.7">remembers everything incl. camera</span></div>
+  <div class="row"><button id="copySettings">Copy settings</button><span style="opacity:.6">fallback: copy the JSON</span></div>
   <textarea id="settingsOut" readonly rows="9" style="display:none;width:100%;box-sizing:border-box;font:11px ui-monospace,monospace;background:#00000055;color:#fff;border:0;border-radius:6px"></textarea>
   <div class="row" style="opacity:.6">everything is also remembered in this browser</div>
 </div>
