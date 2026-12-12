@@ -54,10 +54,11 @@
   <div class="row"><label><input id="scrubOn" type="checkbox"> freeze her on this frame</label></div>
   <div class="row"><button id="useCur">Use frame she's on now</button></div>
 
-  <h3>Animation end frame</h3>
+  <h3>Animation end frame (incl. cooldown)</h3>
   <div class="row"><input id="eSlider" type="range" min="1" max="491" step="1"><b id="eVal" style="min-width:34px;text-align:right"></b></div>
   <div class="row"><button data-e="-10">−10</button><button data-e="-1">−1</button><button data-e="1">+1</button><button data-e="10">+10</button></div>
   <div class="row"><button id="useCurEnd">Use frame she's on now</button></div>
+  <div class="row"><label><input id="wanderOn" type="checkbox"> after the dance, walk to a new nearby spot</label></div>
   <div class="row"><label><input id="loopOn" type="checkbox"> repeat the dance (otherwise she eases back to idle)</label></div>
 
   <h3>Downbeat</h3>
@@ -65,6 +66,11 @@
   <div class="row">nudge <input id="nudge" type="range" min="-200" max="200" step="5"><b id="nVal" style="min-width:52px;text-align:right"></b></div>
   <div class="row"><label><input id="metro" type="checkbox"> metronome click (red = “1” of the eight, orange = “5”)</label></div>
   <div class="row"><button id="phraseFlip">Flip eight-count</button><span id="phVal" style="opacity:.7"></span></div>
+
+  <h3>Posture</h3>
+  <div class="row">feet flat <input id="footSl" type="range" min="0" max="100" step="5"><b id="footVal" style="min-width:40px;text-align:right"></b></div>
+  <div class="row">travel <input id="travelSl" type="range" min="0" max="100" step="5"><b id="travelVal" style="min-width:40px;text-align:right"></b></div>
+  <div class="row">lean fix <input id="leanSl" type="range" min="0" max="100" step="5"><b id="leanVal" style="min-width:40px;text-align:right"></b></div>
 
   <h3>Tempo (speed)</h3>
   <div class="row"><input id="speed" type="range" min="70" max="140" step="0.5"><b id="sVal" style="min-width:52px;text-align:right"></b></div>
@@ -75,8 +81,9 @@
   <div class="row"><input id="lead" type="range" min="0" max="2" step="0.25"><span id="lVal" style="min-width:90px;text-align:right"></span></div>
 
   <h3>Length</h3>
+  <div class="row">sync end <input id="sSlider" type="range" min="1" max="491" step="1"><b id="syncVal" style="min-width:34px;text-align:right"></b></div>
   <div id="lenVal"></div>
-  <div class="row"><button id="fit16">Set end = start + 2 eight-counts</button></div>
+  <div class="row"><button id="fit16">Set sync end = start + 2 eight-counts</button></div>
   <h3>Save</h3>
   <div class="row"><button id="copySettings">Copy settings</button><span style="opacity:.6">camera included</span></div>
   <textarea id="settingsOut" readonly rows="9" style="display:none;width:100%;box-sizing:border-box;font:11px ui-monospace,monospace;background:#00000055;color:#fff;border:0;border-radius:6px"></textarea>
