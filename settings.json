@@ -6,11 +6,6 @@
   "intro": true,
   "introFrom": 47,
   "wander": true,
-  "speed": 1.03858,
-  "lead": 0.5,
-  "phrase": 1,
-  "beatShift": 3,
-  "nudgeMs": 0,
   "footFix": 0.85,
   "leanFix": 0.6,
   "travel": 0.7,
@@ -25,5 +20,24 @@
       -0.251,
       0.308
     ]
+  },
+  "song": "planet_bump",
+  "songs": {
+    "planet_bump": {
+      "beatShift": 3,
+      "phrase": 1,
+      "nudgeMs": 0,
+      "lead": 0.5,
+      "speed": 1.03858
+    },
+    "spankthousand": {
+      "beatShift": 3,
+      "phrase": 0,
+      "nudgeMs": 0,
+      "lead": 0.5,
+      "speed": null,
+      "bpm": 98,
+      "offset": 0.015
+    }
   }
 }
