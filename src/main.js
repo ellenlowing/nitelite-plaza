@@ -14,7 +14,9 @@ const CHAR_DEFS = [   // the lobby's characters: each has its own model, mocap d
   // The mocap starts with his back to the camera and turns around by frame ~44, which reads as a twisted body, so the run-up starts at 44. `rev` resets older saves.
   { id: 'jackie', file: 'jackie.glb', label: 'Jackie', def: { startFrame: 65, endFrame: 402, syncEnd: 345, introFrom: 44, beatFrames: 17.476, rev: 3 } },
 ];
-const DANCER_COUNT = Math.min(Math.max(parseInt(params.get('n') || String(CHAR_DEFS.length), 10) || 1, 1), 40);
+const CYPHER = params.get('cypher') !== '0';      // dance cypher: dancers ring the floor and take turns in the middle (?cypher=0 for the free-roam lobby)
+const CYPHER_R = 2.8;                               // ring radius, metres
+const DANCER_COUNT = Math.min(Math.max(parseInt(params.get('n') || String(CYPHER ? 6 : CHAR_DEFS.length), 10) || 1, 1), 40);
 
 // ---------- tunables ----------
 const WALK_SPEED = 0.75;      // m/s, matched to the walk cycle's stride
@@ -407,6 +409,8 @@ const angleDiff = (a, b) => Math.atan2(Math.sin(b - a), Math.cos(b - a));
 class Dancer {
   constructor({ position, char, danceClip = 'dance_1' }) {
     this.char = char;
+    this.home = position.clone();   // her place in the ring
+    this.mission = null;             // 'perform' (heading to the middle) | 'home' (heading back to the ring)
     const clips = char.clips, clipsByName = char.clipsByName;
     this.root = new THREE.Group();
     this.model = SkeletonUtils.clone(char.gltf.scene);
@@ -508,6 +512,11 @@ class Dancer {
     this.faceYaw = null; this.waitUntil = null; this.gentle = false;
     this.setState('walk', FADE, soft);
   }
+  goHome(soft = 0) {          // back to her place in the ring, then face the middle
+    this.mission = 'home';
+    this.walkTo(this.home, soft);
+    this.gentle = soft > 0;
+  }
   rearm() {          // wait idle for the next eight-count on the current song's clock
     this.setState('idle');
     this.danceStart = nextDanceStart(musicTime() + this.introT());
@@ -534,7 +543,8 @@ class Dancer {
         this.danceFrac = ph / loop;
       } else if (el >= loop || el < -(this.introT() + 2 * BAR)) {
         this.danceFrac = 1;                                  // choreography finished
-        if (wander) this.wanderOff(); else this.setState('idle', FADE, RETURN_TIME);   // walk off, or settle back to idle
+        if (cypher.on) cypher.finished(this);                 // back to the ring; the next dancer takes the middle
+        else if (wander) this.wanderOff(); else this.setState('idle', FADE, RETURN_TIME);   // walk off, or settle back to idle
       } else {
         // before the synced start: original mocap speed; from the synced start on: tempo-fitted speed
         const tc = el < 0 ? S + Math.max(el, -S) : S + el * spd;
@@ -548,8 +558,12 @@ class Dancer {
     if (this.state === 'walk' && this.target) {
       const d = this.target.clone().sub(this.root.position); d.y = 0;
       const dist = d.length();
-      if (dist < ARRIVE_DIST) {
-        this.target = null;
+      if (dist < ARRIVE_DIST && this.mission === 'home') {
+        this.target = null; this.mission = null; this.gentle = false;
+        this.faceYaw = Math.atan2(-this.root.position.x, -this.root.position.z);   // back in the ring, facing the middle
+        this.setState('idle');
+      } else if (dist < ARRIVE_DIST) {
+        this.target = null; this.mission = null;
         // arrive: turn to face the camera, then dance
         const toCam = camera.position.clone().sub(this.root.position);
         this.faceYaw = Math.atan2(toCam.x, toCam.z);
@@ -573,6 +587,12 @@ class Dancer {
       this.yaw += Math.sign(diff) * Math.min(Math.abs(diff), TURN_SPEED * 0.6 * dt);
     }
     this.root.rotation.y = this.yaw;
+    // the ring bounces on the beat while the middle is someone else's (feet land on each beat)
+    let y = 0;
+    if (cypher.on && this.state === 'idle' && !this.target) {
+      const u = (musicTime() - gridOffset()) / BEAT; y = 0.05 * Math.sin(Math.PI * (u - Math.floor(u)));
+    }
+    this.root.position.y = y;
   }
 }
 
@@ -580,8 +600,26 @@ class Dancer {
 const dancers = [];
 for (let i = 0; i < DANCER_COUNT; i++) {
   const a = (i / DANCER_COUNT) * Math.PI * 2, r = DANCER_COUNT === 1 ? 0 : 2 + (i % 3) * 1.3;
-  dancers.push(new Dancer({ position: new THREE.Vector3(Math.sin(a) * r, 0, Math.cos(a) * r), char: CHARS[i % CHARS.length] }));
+  const rr = CYPHER ? CYPHER_R : r;
+  const d = new Dancer({ position: new THREE.Vector3(Math.sin(a) * rr, 0, Math.cos(a) * rr), char: CHARS[i % CHARS.length] });
+  if (CYPHER) d.yaw = Math.atan2(-d.root.position.x, -d.root.position.z);   // everyone faces the middle
+  dancers.push(d);
 }
+// the cypher: dancers ring the floor; one at a time takes the middle for a full dance, then rejoins the ring
+const cypher = {
+  on: CYPHER, order: [], idx: -1, current: null,
+  start() {
+    this.on = true; this.order = dancers.slice(); this.idx = -1; this.current = null;
+    for (const d of dancers) if (d.state !== 'idle' || d.target) { d.mission = null; d.goHome(d.state === 'dance' ? RETURN_TIME : 0); }
+    this.callNext();
+  },
+  callNext() {
+    this.idx = (this.idx + 1) % this.order.length;
+    const d = this.order[this.idx]; this.current = d;
+    d.mission = 'perform'; d.walkTo(new THREE.Vector3(0, 0, 0));
+  },
+  finished(d) { d.goHome(RETURN_TIME); if (d === this.current) this.callNext(); },
+};
 let selected = dancers[0];
 function selectDancer(d) {          // the Sync tools follow the selected dancer's character
   selected = d;
@@ -606,7 +644,7 @@ renderer.domElement.addEventListener('pointerup', ev => {
   if (!raycaster.ray.intersectPlane(groundPlane, p)) return;
   const r = Math.hypot(p.x, p.z);
   if (r > FLOOR_RADIUS - 0.4) p.multiplyScalar((FLOOR_RADIUS - 0.4) / r);
-  selected.walkTo(p);
+  selected.mission = null; selected.walkTo(p);
   marker.position.set(p.x, 0.01, p.z); marker.visible = true; markerAge = 0;
 });
 
@@ -634,7 +672,7 @@ renderer.setAnimationLoop(() => {
   }
   renderer.render(scene, camera);
   fpsAcc += dt; fpsN++;
-  if (fpsAcc > 0.5) { statusEl.textContent = `${backend} · ${DANCER_COUNT} dancer${DANCER_COUNT > 1 ? 's' : ''} · ${Math.round(fpsN / fpsAcc)} fps · ${selected.char.label}: ${selected.state}`; fpsAcc = fpsN = 0; }
+  if (fpsAcc > 0.5) { statusEl.textContent = `${backend} · ${DANCER_COUNT} dancer${DANCER_COUNT > 1 ? 's' : ''} · ${Math.round(fpsN / fpsAcc)} fps · ${selected.char.label}: ${selected.state}${cypher.on && cypher.current ? ` · cypher: ${cypher.current.char.label} in the middle` : ''}`; fpsAcc = fpsN = 0; }
 });
 
 // ---------- music button ----------
@@ -774,6 +812,14 @@ $('charBeat').addEventListener('change', e => { const v = parseFloat(e.target.va
 $('lead').addEventListener('input', e => { leadBeats = +e.target.value; refreshLabels(); });
 $('fit16').addEventListener('click', () => { syncEnd = Math.round(startFrame + 16 * 30 * BEAT * speed * A.tune.beatFrames / MOCAP_BEAT_FRAMES); if (endFrameSel < syncEnd) setEnd(syncEnd); else refreshLabels(); });
 $('sSlider').addEventListener('input', e => { syncEnd = +e.target.value; refreshLabels(); });
+const setCypher = on => {
+  if (on) cypher.start(); else { cypher.on = false; cypher.current = null; for (const d of dancers) if (d.mission) d.mission = null; }
+  $('cypherBtn').textContent = on ? '◎ Cypher: on' : '◎ Cypher: off';
+};
+$('cypherBtn').addEventListener('click', () => setCypher(!cypher.on));
+addEventListener('keydown', e => { if (e.code === 'KeyC' && !e.metaKey && !e.ctrlKey) setCypher(!cypher.on); });
+$('cypherBtn').textContent = cypher.on ? '◎ Cypher: on' : '◎ Cypher: off';
+if (cypher.on) cypher.start();
 const toggleTools = () => { const t = $('tools'); t.style.display = t.style.display === 'block' ? 'none' : 'block'; };
 $('toolsBtn').addEventListener('click', toggleTools);
 addEventListener('keydown', e => { if (e.code === 'KeyD' && !e.metaKey && !e.ctrlKey) toggleTools(); });
@@ -805,7 +851,7 @@ const syncUI = {
   },
 };
 refreshLabels();
-window.dancers = dancers; window.THREE_ = THREE; // debug handles
+window.dancers = dancers; window.THREE_ = THREE; window.cypher = cypher; // debug handles
 
 // ---------- tap tempo: tap along with the music to set this song's BPM and where the beats fall ----------
 let taps = [], tapResult = null;
