@@ -6,7 +6,15 @@ import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
 const statusEl = document.getElementById('status');
 const errEl = document.getElementById('err');
 const params = new URLSearchParams(location.search);
-const DANCER_COUNT = Math.min(Math.max(parseInt(params.get('n') || '1', 10) || 1, 1), 40);
+const CHAR_DEFS = [   // the lobby's characters: each has its own model, mocap dance and choreography settings
+  { id: 'ellen', file: 'mii.glb', label: 'Ellen', def: { startFrame: 158, endFrame: 463, syncEnd: 463, introFrom: 8, beatFrames: 18.15 } },
+  // Jackie danced to Planet Bump (103 BPM) in the reference video: his own beat is 30*60/103 = 17.476 frames. The synced start is the
+  // mocap frame (65) that lands half a beat before an eight-count "1" of that song (found by matching the video's audio to the track
+  // and the video to the mocap by motion). He dances two eight-counts from there (to 345), then cools down to 402.
+  // The mocap starts with his back to the camera and turns around by frame ~44, which reads as a twisted body, so the run-up starts at 44. `rev` resets older saves.
+  { id: 'jackie', file: 'jackie.glb', label: 'Jackie', def: { startFrame: 65, endFrame: 402, syncEnd: 345, introFrom: 44, beatFrames: 17.476, rev: 3 } },
+];
+const DANCER_COUNT = Math.min(Math.max(parseInt(params.get('n') || String(CHAR_DEFS.length), 10) || 1, 1), 40);
 
 // ---------- tunables ----------
 const WALK_SPEED = 0.75;      // m/s, matched to the walk cycle's stride
@@ -28,10 +36,17 @@ const SONGS = [
 let songIdx = Math.max(0, SONGS.findIndex(x => x.id === SAVED.song));
 let BPM = SONGS[songIdx].bpm, DETECTED_OFFSET = SONGS[songIdx].offset;
 let BEAT = 60 / BPM, BAR = BEAT * 4;
-let startFrame = params.has('start') ? parseInt(params.get('start'), 10) : (SAVED.startFrame ?? 158); // choreography begins here in the mocap
-let endFrameSel = params.has('end') ? parseInt(params.get('end'), 10) : (SAVED.endFrame ?? 463); // last frame of the choreography
-let syncEnd = SAVED.syncEnd ?? 463;            // where the music-synced choreography ends; frames after it up to endFrame are a cooldown
-let introFrom = SAVED.introFrom ?? 8;           // first mocap frame of the run-up (frames before it are skipped, e.g. the T-pose)
+// choreography settings are per character (older settings files kept Ellen's at the top level)
+for (const c of CHAR_DEFS) {
+  const raw = SAVED.chars?.[c.id], ok = raw && (!c.def.rev || raw.rev === c.def.rev);
+  const sv = (ok ? raw : null) ?? (c.id === 'ellen' ? { startFrame: SAVED.startFrame, endFrame: SAVED.endFrame, syncEnd: SAVED.syncEnd, introFrom: SAVED.introFrom } : {});
+  c.tune = { ...c.def };
+  for (const k of Object.keys(c.def)) if (sv[k] != null) c.tune[k] = sv[k];
+}
+let startFrame = params.has('start') ? parseInt(params.get('start'), 10) : CHAR_DEFS[0].tune.startFrame; // choreography begins here in the mocap
+let endFrameSel = params.has('end') ? parseInt(params.get('end'), 10) : CHAR_DEFS[0].tune.endFrame;       // last frame of the choreography
+let syncEnd = CHAR_DEFS[0].tune.syncEnd;       // where the music-synced choreography ends; frames after it up to endFrame are a cooldown
+let introFrom = CHAR_DEFS[0].tune.introFrom;    // first mocap frame of the run-up (frames before it are skipped, e.g. the T-pose)
 let intro = SAVED.intro ?? true;                // play the mocap frames before startFrame as a run-up that lands on the synced start
 let wander = SAVED.wander ?? true;              // after the dance, walk to a random nearby spot (and dance again on arrival)
 const WANDER_MIN = 1.5, WANDER_MAX = 3.5;      // metres
@@ -42,7 +57,7 @@ const STAGGER = 0.04, MAX_STAGGER = 0.3;       // per-joint delay down the skele
 const SETTLE_K = 7.5;
 const settle = x => 1 - Math.exp(-x) * (1 + x + 0.5 * x * x);        // ease with zero slope at both ends of the blend
 const SETTLE_NORM = settle(SETTLE_K);                          // spring stiffness of the ease (critically damped)
-const MOCAP_BEAT_FRAMES = 18.15;   // the dance's own beat, measured from the mocap (~99 BPM)
+const MOCAP_BEAT_FRAMES = 18.15;   // Ellen's dance's own beat, measured from the mocap (~99 BPM); every character's rate is scaled from this
 const autoSpeed = () => MOCAP_BEAT_FRAMES / (30 * BEAT);   // playback rate that lines the mocap beat up with the song
 // per-song timing tune (older settings files kept one set at the top level: that was Planet Bump's)
 const songTune = {};
@@ -105,6 +120,7 @@ let EIGHT = BEAT * 8;
 const clipStartFrame = () => (intro ? Math.min(Math.max(1, introFrom), startFrame) : startFrame);   // mocap frame the built clip begins on
 const introClip = () => (startFrame - clipStartFrame()) / 30;       // seconds of mocap before the synced start
 const introReal = () => introClip();                                          // run-up plays at the mocap's own speed (1x), so it is not part of the music fit
+const introOf = t => (t.startFrame - (intro ? Math.min(Math.max(1, t.introFrom), t.startFrame) : t.startFrame)) / 30;   // same, for any character's settings
 // choreography may only begin `leadBeats` before the "1" of an eight-count, with enough run-up for the crossfade
 const nextDanceStart = t => {
   const g = gridOffset() + phrase * BAR;
@@ -163,13 +179,29 @@ selectRing.position.y = 0.012;
 scene.add(selectRing);
 
 // ---------- load the Mii ----------
-const gltf = await new GLTFLoader().loadAsync('./assets/mii.glb?v=' + Date.now());
-const clipsByName = Object.fromEntries(gltf.animations.map(c => [c.name, c]));
+// per-character context: the helpers below (prepClips, buildDance, postureFix, groundClamp...) read these
+let gltf, clipsByName, rig = null, probe = null, danceNames, clips, ctx = null;
+function useChar(ch) { ctx = ch; gltf = ch.gltf; clipsByName = ch.clipsByName; rig = ch.rig; probe = ch.probe; danceNames = ch.danceNames; clips = ch.clips; }
+const CHARS = [];
+for (const c of CHAR_DEFS) {
+  const g = await new GLTFLoader().loadAsync('./assets/' + c.file + '?v=' + Date.now());
+  CHARS.push({ ...c, gltf: g, clipsByName: Object.fromEntries(g.animations.map(a => [a.name, a])), rig: null, probe: null, clips: null,
+    danceNames: g.animations.map(a => a.name).filter(n => /^dance_\d+$/.test(n)) });
+}
+let A = CHARS[0];                                   // the active character: the one the Sync tools edit (the selected dancer's)
+const loadTune = ch => { ({ startFrame, endFrame: endFrameSel, syncEnd, introFrom } = ch.tune); };
+const storeTune = ch => { Object.assign(ch.tune, { startFrame, endFrame: endFrameSel, syncEnd, introFrom }); };
+function withChar(ch, fn) {                         // run fn with another character's settings and clips in place
+  storeTune(A); loadTune(ch); useChar(ch);
+  try { return fn(); } finally { storeTune(ch); loadTune(A); useChar(A); }
+}
+storeTune(A);          // (also picks up ?start= / ?end= for the first character)
+useChar(A);
 
 // blush: the exported texture stores cyan RGB under its transparent/soft pixels, which bleeds in as blue-white fringes when filtered.
 // Keep only its alpha shape and paint one solid blush colour (stays a normal alpha-blended sprite).
 const BLUSH_RGB = [255, 120, 100];
-gltf.scene.traverse(o => {
+for (const ch of CHARS) ch.gltf.scene.traverse(o => {
   for (const m of [].concat(o.material || [])) {
     if (!/makeup/i.test(m.name) || !m.map || !m.map.image) continue;
     const img = m.map.image, c = document.createElement('canvas');
@@ -244,7 +276,6 @@ function buildDance(name) {
 }
 // Level the feet and straighten the torso lean. The retarget aimed the Mii's bones along the mocap's,
 // which leaves the feet pitched toes-down (heels in the air) and the body leaning further forward than the idle.
-let rig = null;
 function getRig() {
   if (rig) return rig;
   const root = SkeletonUtils.clone(gltf.scene), mixer = new THREE.AnimationMixer(root);
@@ -253,7 +284,7 @@ function getRig() {
     if (cur !== c) { mixer.stopAllAction(); if (cur) mixer.uncacheClip(cur); act = mixer.clipAction(c); act.play(); cur = c; }
     act.time = t; mixer.update(0); root.updateMatrixWorld(true);
   };
-  return (rig = { root, pose });
+  return (rig = ctx.rig = { root, pose });
 }
 function postureFix(clip) {
   if (footFix <= 0 && leanFix <= 0) return;
@@ -318,7 +349,6 @@ function postureFix(clip) {
 
 // Lift the hip wherever the dance would push the feet through the floor
 // (the Mii's legs are shorter than the mocap performer's, so deep bends sink the shoes).
-let probe = null;
 function groundClamp(clip) {
   const hipT = clip.tracks.find(t => t.name === 'hip.position');
   if (!hipT) return;
@@ -343,7 +373,7 @@ function groundClamp(clip) {
     }
     const n = body.geometry.attributes.position.count;
     const feet = []; for (let i = 0; i < n; i++) if (vyOf(body, i) < lowest + 0.12) feet.push(i);   // shoe vertices
-    probe = { minY: Math.max(lowest, 0), feet, pose, vy: i => vyOf(body, i) };   // never let the soles go below y = 0
+    probe = ctx.probe = { minY: Math.max(lowest, 0), feet, pose, vy: i => vyOf(body, i) };   // never let the soles go below y = 0
     console.info(`groundClamp: shoe mesh '${body.name}', idle sole y = ${lowest.toFixed(3)}, ${feet.length} shoe vertices`);
   }
   const { minY, feet, pose, vy } = probe;
@@ -366,8 +396,8 @@ function groundClamp(clip) {
   hipT.times = times; hipT.values = vals;
   console.info(`groundClamp: raised hip up to ${Math.max(...sm).toFixed(3)} m on ${sm.filter(v => v > 0.002).length}/${nF} frames`);
 }
-const danceNames = Object.keys(clipsByName).filter(n => /^dance_\d+$/.test(n));
-const clips = prepClips();
+for (const ch of CHARS) withChar(ch, () => { ch.clips = prepClips(); });
+useChar(A);
 
 const scrub = { frame: 158 };
 const _q = new THREE.Quaternion();
@@ -375,9 +405,11 @@ const _q = new THREE.Quaternion();
 const angleDiff = (a, b) => Math.atan2(Math.sin(b - a), Math.cos(b - a));
 
 class Dancer {
-  constructor({ position, danceClip = 'dance_1' }) {
+  constructor({ position, char, danceClip = 'dance_1' }) {
+    this.char = char;
+    const clips = char.clips, clipsByName = char.clipsByName;
     this.root = new THREE.Group();
-    this.model = SkeletonUtils.clone(gltf.scene);
+    this.model = SkeletonUtils.clone(char.gltf.scene);
     this.root.add(this.model);
     this.root.position.copy(position);
     this.model.traverse(o => {
@@ -421,6 +453,8 @@ class Dancer {
     this.root.add(this.hit);
     scene.add(this.root);
   }
+  introT() { return introOf(this.char.tune); }                                  // seconds of unsynced mocap run-up before this character's synced start
+  rate() { return speed * this.char.tune.beatFrames / MOCAP_BEAT_FRAMES; }      // playback rate: the song's tempo fit, scaled for this character's own mocap beat
   setDance(clip) {
     const st = this.state;
     this.mixer.stopAllAction();
@@ -476,8 +510,8 @@ class Dancer {
   }
   rearm() {          // wait idle for the next eight-count on the current song's clock
     this.setState('idle');
-    this.danceStart = nextDanceStart(musicTime() + introReal());
-    this.waitUntil = this.danceStart - introReal() - ENTER_TIME;
+    this.danceStart = nextDanceStart(musicTime() + this.introT());
+    this.waitUntil = this.danceStart - this.introT() - ENTER_TIME;
   }
   wanderOff() {      // walk straight ahead the way she's facing; the dance pose settles into the walk
     const r = WANDER_MIN + Math.random() * (WANDER_MAX - WANDER_MIN);
@@ -491,19 +525,19 @@ class Dancer {
     if (this.waitUntil !== null && (musicTime() >= this.waitUntil || musicTime() < this.waitUntil - 2 * BAR)) { this.waitUntil = null; this.setState('dance', FADE, ENTER_TIME); }
     if (this.state === 'scrub') this.actions.scrub.time = scrub.frame / 30;
     if (this.state === 'dance') {
-      const S = introClip();
-      const loop = (this.danceDur - S) / speed;   // real seconds from the synced start to the end of the clip
+      const S = this.introT(), spd = this.rate();
+      const loop = (this.danceDur - S) / spd;   // real seconds from the synced start to the end of the clip
       const el = musicTime() - this.danceStart;   // 0 = the synced start; negative = the run-up before it
       if (loopDance) {
         const ph = ((el % loop) + loop) % loop;
-        this.actions.dance.time = Math.min(this.danceDur, S + ph * speed);
+        this.actions.dance.time = Math.min(this.danceDur, S + ph * spd);
         this.danceFrac = ph / loop;
-      } else if (el >= loop || el < -(introReal() + 2 * BAR)) {
+      } else if (el >= loop || el < -(this.introT() + 2 * BAR)) {
         this.danceFrac = 1;                                  // choreography finished
         if (wander) this.wanderOff(); else this.setState('idle', FADE, RETURN_TIME);   // walk off, or settle back to idle
       } else {
         // before the synced start: original mocap speed; from the synced start on: tempo-fitted speed
-        const tc = el < 0 ? S + Math.max(el, -S) : S + el * speed;
+        const tc = el < 0 ? S + Math.max(el, -S) : S + el * spd;
         this.actions.dance.time = Math.min(this.danceDur, Math.max(0, tc));
         this.danceFrac = Math.max(0, el) / loop;
       }
@@ -521,8 +555,8 @@ class Dancer {
         this.faceYaw = Math.atan2(toCam.x, toCam.z);
         // wait (idle) for the next bar line, then launch the choreography on the one
         this.setState('idle');
-        this.danceStart = nextDanceStart(musicTime() + introReal());          // leave room for the run-up before the synced start
-        this.waitUntil = this.danceStart - introReal() - ENTER_TIME;
+        this.danceStart = nextDanceStart(musicTime() + this.introT());          // leave room for the run-up before the synced start
+        this.waitUntil = this.danceStart - this.introT() - ENTER_TIME;
       } else {
         const want = Math.atan2(d.x, d.z);          // the model faces +Z
         const diff = angleDiff(this.yaw, want);
@@ -546,9 +580,13 @@ class Dancer {
 const dancers = [];
 for (let i = 0; i < DANCER_COUNT; i++) {
   const a = (i / DANCER_COUNT) * Math.PI * 2, r = DANCER_COUNT === 1 ? 0 : 2 + (i % 3) * 1.3;
-  dancers.push(new Dancer({ position: new THREE.Vector3(Math.sin(a) * r, 0, Math.cos(a) * r) }));
+  dancers.push(new Dancer({ position: new THREE.Vector3(Math.sin(a) * r, 0, Math.cos(a) * r), char: CHARS[i % CHARS.length] }));
 }
 let selected = dancers[0];
+function selectDancer(d) {          // the Sync tools follow the selected dancer's character
+  selected = d;
+  if (d.char !== A) { storeTune(A); A = d.char; loadTune(A); useChar(A); refreshLabels(); }
+}
 
 // ---------- input ----------
 const raycaster = new THREE.Raycaster();
@@ -563,7 +601,7 @@ renderer.domElement.addEventListener('pointerup', ev => {
   ndc.set((ev.clientX / innerWidth) * 2 - 1, -(ev.clientY / innerHeight) * 2 + 1);
   raycaster.setFromCamera(ndc, camera);
   const hits = raycaster.intersectObjects(dancers.map(d => d.hit), false);
-  if (hits.length) { selected = hits[0].object.userData.dancer; return; }
+  if (hits.length) { selectDancer(hits[0].object.userData.dancer); return; }
   const p = new THREE.Vector3();
   if (!raycaster.ray.intersectPlane(groundPlane, p)) return;
   const r = Math.hypot(p.x, p.z);
@@ -596,7 +634,7 @@ renderer.setAnimationLoop(() => {
   }
   renderer.render(scene, camera);
   fpsAcc += dt; fpsN++;
-  if (fpsAcc > 0.5) { statusEl.textContent = `${backend} · ${DANCER_COUNT} dancer${DANCER_COUNT > 1 ? 's' : ''} · ${Math.round(fpsN / fpsAcc)} fps · ${selected.state}`; fpsAcc = fpsN = 0; }
+  if (fpsAcc > 0.5) { statusEl.textContent = `${backend} · ${DANCER_COUNT} dancer${DANCER_COUNT > 1 ? 's' : ''} · ${Math.round(fpsN / fpsAcc)} fps · ${selected.char.label}: ${selected.state}`; fpsAcc = fpsN = 0; }
 });
 
 // ---------- music button ----------
@@ -654,13 +692,16 @@ addEventListener('keydown', e => { if (e.code === 'KeyN' && !e.metaKey && !e.ctr
 
 // ---------- sync tools panel ----------
 const $ = id => document.getElementById(id);
-const RAW_LAST = Math.round(clipsByName[danceNames[0]].duration * 30) + 1;
+const rawLast = () => Math.round(A.clipsByName[A.danceNames[0]].duration * 30) + 1;
 const tuneNow = () => ({ bpm: +BPM.toFixed(3), offset: +DETECTED_OFFSET.toFixed(4), beatShift, phrase, nudgeMs, lead: leadBeats, speed: +speed.toFixed(5) });
 const songsObj = () => ({ ...songTune, [SONGS[songIdx].id]: tuneNow() });
-const save = () => localStorage.setItem('miiSync2', JSON.stringify({ startFrame, endFrame: endFrameSel, syncEnd, loop: loopDance, intro, introFrom, wander, song: SONGS[songIdx].id, songs: songsObj(), footFix, leanFix, travel }));
-function rebuildDances() {
-  for (const n of danceNames) clips[n] = buildDance(n);
-  for (const d of dancers) d.setDance(clips[d.danceName]);
+const charsObj = () => { storeTune(A); return Object.fromEntries(CHARS.map(c => [c.id, { ...c.tune }])); };
+const common = () => { const e = charsObj().ellen ?? Object.values(charsObj())[0]; return { startFrame: e.startFrame, endFrame: e.endFrame, syncEnd: e.syncEnd, introFrom: e.introFrom, chars: charsObj() }; };   // top-level frames stay Ellen's, for older readers
+const save = () => localStorage.setItem('miiSync2', JSON.stringify({ ...common(), loop: loopDance, intro, wander, song: SONGS[songIdx].id, songs: songsObj(), footFix, leanFix, travel }));
+function rebuildDances(all = false) {    // all: a setting every character shares changed (posture, travel...)
+  const targets = all ? CHARS : [A];
+  for (const ch of targets) withChar(ch, () => { for (const n of ch.danceNames) ch.clips[n] = buildDance(n); });
+  for (const d of dancers) if (targets.includes(d.char)) d.setDance(d.char.clips[d.danceName]);
 }
 function refreshLabels() {
   $('eSlider').value = endFrameSel; $('eVal').textContent = endFrameSel; $('loopOn').checked = loopDance; $('introOn').checked = intro; $('iSlider').value = Math.min(introFrom, startFrame); $('iVal').textContent = Math.min(introFrom, startFrame); $('iSlider').disabled = !intro; $('wanderOn').checked = wander;
@@ -672,11 +713,13 @@ function refreshLabels() {
   $('leanSl').value = leanFix * 100; $('leanVal').textContent = `${Math.round(leanFix * 100)}%`;
   $('speed').value = speed * 100; $('sVal').textContent = `${(speed * 100).toFixed(1)}%`;
   $('lead').value = leadBeats; $('lVal').textContent = leadBeats === 0 ? 'on the 1' : `${leadBeats} beat${leadBeats === 1 ? '' : 's'} early`;
-  const beats = (syncEnd - startFrame) / (30 * BEAT * speed);
+  const effSpeed = speed * A.tune.beatFrames / MOCAP_BEAT_FRAMES;
+  const beats = (syncEnd - startFrame) / (30 * BEAT * effSpeed);
   $('sSlider').value = syncEnd; $('syncVal').textContent = syncEnd;
   $('lenVal').textContent = `${beats.toFixed(1)} beats = ${(beats / 8).toFixed(2)} eight-counts (target 2.00)`;
   showSong(); $('bpmIn').value = +BPM.toFixed(2);
-  $('beatVal').textContent = `1 beat = ${(30 * BEAT * speed).toFixed(2)} mocap frames`;
+  $('beatVal').textContent = `1 beat = ${(30 * BEAT * effSpeed).toFixed(2)} mocap frames`;
+  $('charBeat').value = A.tune.beatFrames; $('charName').textContent = A.label;
   save();
 }
 function setStart(f) {
@@ -688,7 +731,7 @@ function setIntroFrom(f) {
   scrub.frame = introFrom; refreshLabels(); rebuildDances();
 }
 function setEnd(f) {
-  endFrameSel = Math.min(Math.max(Math.round(f), startFrame + 30), RAW_LAST);
+  endFrameSel = Math.min(Math.max(Math.round(f), startFrame + 30), rawLast());
   scrub.frame = endFrameSel; refreshLabels(); rebuildDances();
 }
 function shiftGrid(fn) {            // keep already-dancing dancers in step with the moved grid
@@ -712,23 +755,24 @@ $('useCurEnd').addEventListener('click', () => { if (selected.state === 'dance')
 $('iSlider').addEventListener('input', e => setIntroFrom(+e.target.value));
 document.querySelectorAll('#tools button[data-i]').forEach(b => b.addEventListener('click', () => setIntroFrom(introFrom + +b.dataset.i)));
 $('useCurIntro').addEventListener('click', () => { if (selected.state === 'dance') setIntroFrom(clipStartFrame() + selected.actions.dance.time * 30); });
-$('introOn').addEventListener('change', e => { intro = e.target.checked; save(); rebuildDances(); });
+$('introOn').addEventListener('change', e => { intro = e.target.checked; save(); rebuildDances(true); });
 $('wanderOn').addEventListener('change', e => { wander = e.target.checked; refreshLabels(); });
-$('loopOn').addEventListener('change', e => { loopDance = e.target.checked; refreshLabels(); rebuildDances(); });
+$('loopOn').addEventListener('change', e => { loopDance = e.target.checked; refreshLabels(); rebuildDances(true); });
 $('phraseFlip').addEventListener('click', () => { phrase = 1 - phrase; lastBeat = null; refreshLabels(); });
 $('bPrev').addEventListener('click', () => shiftGrid(() => { beatShift = (beatShift + 3) % 4; }));
 $('bNext').addEventListener('click', () => shiftGrid(() => { beatShift = (beatShift + 1) % 4; }));
 $('nudge').addEventListener('input', e => shiftGrid(() => { nudgeMs = +e.target.value; }));
 $('speed').addEventListener('input', e => { speed = +e.target.value / 100; refreshLabels(); });
 $('footSl').addEventListener('input', e => { footFix = +e.target.value / 100; refreshLabels(); });
-$('footSl').addEventListener('change', rebuildDances);
+$('footSl').addEventListener('change', () => rebuildDances(true));
 $('leanSl').addEventListener('input', e => { leanFix = +e.target.value / 100; refreshLabels(); });
-$('leanSl').addEventListener('change', rebuildDances);
+$('leanSl').addEventListener('change', () => rebuildDances(true));
 $('travelSl').addEventListener('input', e => { travel = +e.target.value / 100; refreshLabels(); });
-$('travelSl').addEventListener('change', rebuildDances);
+$('travelSl').addEventListener('change', () => rebuildDances(true));
 $('speedAuto').addEventListener('click', () => { speed = MOCAP_BEAT_FRAMES / (30 * BEAT); refreshLabels(); });
+$('charBeat').addEventListener('change', e => { const v = parseFloat(e.target.value); if (v > 4 && v < 80) { A.tune.beatFrames = v; } refreshLabels(); });
 $('lead').addEventListener('input', e => { leadBeats = +e.target.value; refreshLabels(); });
-$('fit16').addEventListener('click', () => { syncEnd = Math.round(startFrame + 16 * 30 * BEAT * speed); if (endFrameSel < syncEnd) setEnd(syncEnd); else refreshLabels(); });
+$('fit16').addEventListener('click', () => { syncEnd = Math.round(startFrame + 16 * 30 * BEAT * speed * A.tune.beatFrames / MOCAP_BEAT_FRAMES); if (endFrameSel < syncEnd) setEnd(syncEnd); else refreshLabels(); });
 $('sSlider').addEventListener('input', e => { syncEnd = +e.target.value; refreshLabels(); });
 const toggleTools = () => { const t = $('tools'); t.style.display = t.style.display === 'block' ? 'none' : 'block'; };
 $('toolsBtn').addEventListener('click', toggleTools);
@@ -792,7 +836,7 @@ $('tapApply').addEventListener('click', () => {
 $('bpmIn').addEventListener('change', e => { const v = parseFloat(e.target.value); if (v > 0) setTempo(v); });
 
 // ---------- copy settings (to paste into settings.json) ----------
-const settingsObj = () => ({ startFrame, endFrame: endFrameSel, syncEnd, loop: loopDance, intro, introFrom, wander, song: SONGS[songIdx].id, songs: songsObj(), footFix, leanFix, travel, cam: camState() });
+const settingsObj = () => ({ ...common(), loop: loopDance, intro, wander, song: SONGS[songIdx].id, songs: songsObj(), footFix, leanFix, travel, cam: camState() });
 $('copySettings').addEventListener('click', async () => {
   const out = JSON.stringify(settingsObj(), null, 2);
   $('settingsOut').value = out; $('settingsOut').style.display = 'block';

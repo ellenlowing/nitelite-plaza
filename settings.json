@@ -39,5 +39,22 @@
       "bpm": 98,
       "offset": 0.015
     }
+  },
+  "chars": {
+    "ellen": {
+      "startFrame": 152,
+      "endFrame": 491,
+      "syncEnd": 463,
+      "introFrom": 47,
+      "beatFrames": 18.15
+    },
+    "jackie": {
+      "startFrame": 65,
+      "endFrame": 402,
+      "syncEnd": 345,
+      "introFrom": 44,
+      "beatFrames": 17.476,
+      "rev": 3
+    }
   }
 }

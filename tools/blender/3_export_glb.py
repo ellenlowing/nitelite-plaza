@@ -1,0 +1,15 @@
+import bpy, os, json
+sc=bpy.context.scene; m=bpy.data.objects["Mii Armature"]
+col=bpy.data.collections["Mii Export"]
+if bpy.context.mode!='OBJECT': bpy.ops.object.mode_set(mode='OBJECT')
+for a in list(bpy.data.actions):
+    if a.name not in ("dance_1","walk","stand"): bpy.data.actions.remove(a)
+    else: a.use_fake_user=True
+m.animation_data.action=bpy.data.actions["dance_1"]; sc.frame_set(1)
+for o in bpy.data.objects: o.hide_render=False
+bpy.ops.object.select_all(action='DESELECT')
+for o in col.objects: o.select_set(True)
+m.select_set(True); bpy.context.view_layer.objects.active=m
+out="/private/tmp/claude-501/s/648679702031/scratchpad/jk/jackie.glb"
+r=bpy.ops.export_scene.gltf(filepath=out,use_selection=True,export_format='GLB',export_animations=True,export_animation_mode='ACTIONS',export_def_bones=True,export_force_sampling=True,export_frame_range=False,export_anim_slide_to_zero=False,export_apply=False,export_image_format='AUTO',export_skins=True,export_yup=True)
+print("JSON>>"+json.dumps({"r":str(r),"size":os.path.getsize(out),"arm":[list(m.location),list(m.rotation_euler),list(m.scale)],"actions":[(a.name,a.use_fake_user,[round(x) for x in a.frame_range]) for a in bpy.data.actions]}))
