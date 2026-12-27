@@ -41,6 +41,8 @@
   .videos.second { margin-top: 12px; }
   #example + .videos { margin-top: 0; }
   #example ~ h3 { margin-top: 40px; }
+  .note { margin: 8px 0 0; }
+  mark { background: #ffe66b; color: #000; padding: 1px 8px; }
 </style>
 </head>
 <body>
@@ -69,7 +71,7 @@
 
   <h3>Another test, for comparison</h3>
   <div class="videos second">
-    <figure class="real"><video id="real2" src="test2-original.mp4" playsinline controls preload="metadata"></video><figcaption>You film this</figcaption></figure>
+    <figure class="real"><video id="real2" src="test2-original.mp4" playsinline controls preload="metadata"></video><figcaption>You film this</figcaption><p class="note"><mark>pls dont wear all black</mark></p></figure>
     <figure class="mii"><video id="mii2" src="test2-mii.mp4" playsinline muted preload="metadata"></video><figcaption>You get this</figcaption></figure>
   </div>
   <button id="both2" type="button">▶ Play both</button>
