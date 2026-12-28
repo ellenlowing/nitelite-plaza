@@ -3,13 +3,24 @@ import bpy, numpy as np, os, json
 sc=bpy.context.scene; m=bpy.data.objects["Mii Armature"]
 OUT="/private/tmp/claude-501/s/648679702031/scratchpad/jk/tex"; os.makedirs(OUT,exist_ok=True)
 log={}
-# 1. evaluate in REST pose, helper-mesh armature modifiers off (they double-pose the arms)
+# 1. evaluate in a neutral pose, helper-mesh armature modifiers off (they double-pose the arms).
+#    Not pose_position='REST': the "... picker" bones hold the chosen hair/head/eyes/mouth as pose offsets, and REST resets them to the default face.
 for n in ("torso m weights","torso f weights"):
     for md in bpy.data.objects[n].modifiers:
         if md.type=='ARMATURE': md.show_viewport=False
-m.data.pose_position='REST'
 for pb in m.pose.bones:
     pb.rotation_mode='QUATERNION'
+ad=m.animation_data
+saved={"action":ad.action if ad else None,"nla":[(t,t.mute) for t in ad.nla_tracks] if ad else [],"basis":[],"cons":[]}
+if ad:
+    ad.action=None
+    for t in ad.nla_tracks: t.mute=True
+for pb in m.pose.bones:
+    if "picker" in pb.name: continue
+    saved["basis"].append((pb,pb.matrix_basis.copy())); pb.matrix_basis.identity()
+    for c in pb.constraints:
+        if c.type in ('IK','COPY_ROTATION','COPY_TRANSFORMS','COPY_LOCATION','DAMPED_TRACK','STRETCH_TO'):
+            saved["cons"].append((c,c.mute)); c.mute=True
 bpy.context.view_layer.update()
 g=bpy.data.node_groups["Color Control"]; go=[n for n in g.nodes if n.type=='GROUP_OUTPUT'][0]
 C={k:tuple(go.inputs[k].default_value[:3]) for k in ("Shirt","Pants","Skin","Hair")}
@@ -132,6 +143,9 @@ for part,(mn,res) in sprite_parts.items():
     log[part]=(round(float(rgba[...,3].mean()),3),round(float(rgba[...,:3].mean()),3))
     bpy.data.materials.remove(t); bpy.data.images.remove(imgs["c"]); bpy.data.images.remove(imgs["a"])
 sc.render.engine='BLENDER_EEVEE'
-m.data.pose_position='POSE'
+for pb,mb in saved["basis"]: pb.matrix_basis=mb
+for c,mu in saved["cons"]: c.mute=mu
+for t,mu in saved["nla"]: t.mute=mu
+if ad: ad.action=saved["action"]
 bpy.ops.wm.save_as_mainfile(filepath="/private/tmp/claude-501/s/648679702031/scratchpad/jk/jackie_stage1.blend")
 print("JSON>>"+json.dumps({"log":log,"colors":C}))
