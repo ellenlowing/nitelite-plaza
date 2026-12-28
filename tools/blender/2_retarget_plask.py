@@ -5,6 +5,7 @@
 # ROOT_PATH replaces the take's sideways and forward/back movement with a path measured from the footage: a csv with one "x,y" row in
 # performer metres per mocap frame (x = performer's left, y = away from the camera). Plask guesses depth badly from a single camera.
 # CHEST_HANDS=353:358:369:373 joins the hands in front of the chest: start blending, joined, start leaving, back on the mocap.
+# ARM_KEYS=arms.json overrides arm directions around given frames, where the mocap misread them or a move should be bigger (see dylan_arm_keys.json).
 import bpy, math, json, os
 from mathutils import Matrix, Vector
 FBX = os.environ["FBX"]; OUT = os.environ["OUT"]; WALK_FROM = os.environ["WALK_FROM"]
@@ -42,6 +43,17 @@ if PATH:
     for w, (x, y) in zip(frames, PATH):
         shift = Vector((x - w["Hips"].x, y - w["Hips"].y, 0))
         for n in w: w[n] = w[n] + shift
+ARMS = {}                                           # (frame, bone) -> (weight, direction)
+if os.environ.get("ARM_KEYS"):
+    for p in json.load(open(os.environ["ARM_KEYS"]))["passes"]:
+        keys = p["keys"]; at = [k[0] for k in keys]; span = range(math.floor(at[0]) - 1, math.ceil(at[-1]) + 2)
+        def lane(values): return lambda f: next((a + (b - a) * (f - t0) / (t1 - t0) for t0, t1, a, b in zip(at, at[1:], values, values[1:]) if t0 <= f <= t1), values[0] if f < at[0] else values[-1])
+        def eased(fn, f): return (fn(f - 1) + fn(f) * 2 + fn(f + 1)) / 4
+        weight = lane([float(len(k) > 1) for k in keys])
+        for i, bone in enumerate(("bicep", "forearm", "hand")):
+            dirs = [Vector(k[min(i + 1, len(k) - 1)]).normalized() if len(k) > 1 else None for k in keys]
+            dirs[0], dirs[-1] = dirs[1], dirs[-2]
+            for f in span: ARMS[f, f"{bone}.{p['side']}"] = (eased(weight, f), eased(lane(dirs), f).normalized())
 def smooth(u): u = min(max(u, 0.0), 1.0); return u * u * (3 - 2 * u)
 def chest_hands(f): return min(smooth((f - CHEST[0]) / (CHEST[1] - CHEST[0])), 1 - smooth((f - CHEST[2]) / (CHEST[3] - CHEST[2]))) if CHEST else 0.0
 def jump(f):
@@ -100,6 +112,8 @@ for fi, Wp in enumerate(frames):
         b3 = base_m.to_3x3().normalized()
         cur = b3 @ Vector((0, 1, 0)); d = (Wp[b] - Wp[a]).normalized()
         if n[:-2] in ("collar", "bicep", "forearm", "hand") and chest_hands(f) > 0: d = d.slerp(chest_arm(n, M, base_m), chest_hands(f))
+        w, aim = ARMS.get((f, n), (0, None))
+        if w > 0: d = d.slerp(aim, w)
         new3 = cur.rotation_difference(d).to_matrix() @ b3
         if n in twist_of:
             t = sv[twist_of[n]]; t = t - d * t.dot(d)

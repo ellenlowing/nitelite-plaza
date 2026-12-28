@@ -19,7 +19,8 @@ const CHAR_DEFS = [   // the lobby's characters: each has its own model, mocap d
   // Dylan also danced to Planet Bump in his reference video (its audio starts 33.79 s into the track, and mocap frame f is video time (f - 2.25) / 30 s).
   // The synced start (82) is half a beat before the eight-count "1" at 2.94 s; two eight-counts take him to 362, then he jumps and settles.
   // travelGain: his steps cover twice the ground the shared travel setting gives, so his slides read like they do in the video.
-  { id: 'dylan', file: 'dylan.glb', label: 'Dylan', height: 73 / 61, def: { startFrame: 82, endFrame: 403, syncEnd: 362, introFrom: 12, beatFrames: 17.476 }, travelGain: 2 },
+  // keepLean: his forward leans are real moves (the crouch at 7 s, the fist swing at 9 s), so the lean fix leaves his torso alone.
+  { id: 'dylan', file: 'dylan.glb', label: 'Dylan', height: 73 / 61, def: { startFrame: 82, endFrame: 403, syncEnd: 362, introFrom: 12, beatFrames: 17.476 }, travelGain: 2, keepLean: true },
 ];
 const CYPHER = params.get('cypher') !== '0';      // dance cypher: dancers ring the floor and take turns in the middle (?cypher=0 for the free-roam lobby)
 const CYPHER_R = 2.8;                               // ring radius, metres
@@ -546,7 +547,7 @@ function postureFix(clip) {
         let ang = 0, ax = side;
         if (d < 0 && w > 0) { fh.divideScalar(h); ax = side.crossVectors(UP, fh).normalize().clone(); ang = footFix * d * w; }
         fixBone(i, n, fi, ang, ax);
-      } else if (i.name === 'spine001') fixBone(i, n, fi, -leanFix * Math.max(lt, 0), lat);
+      } else if (i.name === 'spine001') fixBone(i, n, fi, ctx.keepLean ? 0 : -leanFix * Math.max(lt, 0), lat);
       else fixBone(i, n, fi, -leanFix * Math.max(lh - lt, 0), lat);
     });
     f.set(0, 0, 0);
