@@ -13,6 +13,10 @@ const CHAR_DEFS = [   // the lobby's characters: each has its own model, mocap d
   // and the video to the mocap by motion). He dances two eight-counts from there (to 345), then cools down to 402.
   // The mocap starts with his back to the camera and turns around by frame ~44, which reads as a twisted body, so the run-up starts at 44. `rev` resets older saves.
   { id: 'jackie', file: 'jackie.glb', label: 'Jackie', def: { startFrame: 65, endFrame: 402, syncEnd: 345, introFrom: 44, beatFrames: 17.476, rev: 3 } },
+  // Dylan also danced to Planet Bump in his reference video (its audio starts 33.79 s into the track, and mocap frame f is video time (f - 2.25) / 30 s).
+  // The synced start (82) is half a beat before the eight-count "1" at 2.94 s; two eight-counts take him to 362, then he jumps and settles.
+  // travelGain: his steps cover twice the ground the shared travel setting gives, so his slides read like they do in the video.
+  { id: 'dylan', file: 'dylan.glb', label: 'Dylan', def: { startFrame: 82, endFrame: 403, syncEnd: 362, introFrom: 12, beatFrames: 17.476 }, travelGain: 2 },
 ];
 const CYPHER = params.get('cypher') !== '0';      // dance cypher: dancers ring the floor and take turns in the middle (?cypher=0 for the free-roam lobby)
 const CYPHER_R = 2.8;                               // ring radius, metres
@@ -261,7 +265,8 @@ function buildDance(name) {
         mx /= cnt; mz /= cnt;
         const idleHip = clipsByName.stand.tracks.find(t => t.name === 'hip.position');
         const ix = idleHip ? idleHip.values[0] : 0, iz = idleHip ? idleHip.values[2] : 0;
-        for (let i = 0; i < v.length; i += 3) { v[i] = ix + (v[i] - mx) * travel; v[i + 2] = iz + (v[i + 2] - mz) * travel; }
+        const tr = travel * (ctx.travelGain ?? 1);
+        for (let i = 0; i < v.length; i += 3) { v[i] = ix + (v[i] - mx) * tr; v[i + 2] = iz + (v[i + 2] - mz) * tr; }
       }
       // blend the last frames toward the first so the loop doesn't pop
       for (let k = 0; loopDance && k < LOOP_BLEND_FRAMES && k < n - 1; k++) {
