@@ -7,7 +7,9 @@ const statusEl = document.getElementById('status');
 const errEl = document.getElementById('err');
 const params = new URLSearchParams(location.search);
 const CHAR_DEFS = [   // the lobby's characters: each has its own model, mocap dance and choreography settings
-  { id: 'ellen', file: 'mii.glb', label: 'Ellen', def: { startFrame: 158, endFrame: 463, syncEnd: 463, introFrom: 8, beatFrames: 18.15 } },
+  { id: 'ellen', file: 'mii.glb', label: 'Ellen', def: { startFrame: 158, endFrame: 463, syncEnd: 463, introFrom: 8, beatFrames: 18.15 },
+    // blinking: her eye artwork measured in its 512 px texture. `open` and `shut` are the lash line's height at its ends and middle.
+    eye: { crease: 206, iris: [187, 290, 72], lash: { x: [73, 305], width: 40, open: [277, 228], shut: [296, 322] } } },
   // Jackie danced to Planet Bump (103 BPM) in the reference video: his own beat is 30*60/103 = 17.476 frames. The synced start is the
   // mocap frame (65) that lands half a beat before an eight-count "1" of that song (found by matching the video's audio to the track
   // and the video to the mocap by motion). He dances two eight-counts from there (to 345), then cools down to 402.
@@ -223,6 +225,72 @@ for (const ch of CHARS) ch.gltf.scene.traverse(o => {
   }
 });
 
+// ---------- blinking ----------
+// Eyes are flat textures, so a blink swaps in frames with the lid lower. Frame 0 is the model's own texture; the others are drawn from
+// the character's `eye` measurements: the lash line sweeps down over the iris and ends as a closed, downward curve.
+const LID_FRAMES = 6;                                             // frames after the open one; the last is fully shut
+const BLINK_CLOSE = 0.08, BLINK_HOLD = 0.04, BLINK_OPEN = 0.16;   // seconds: lids drop faster than they lift
+const BLINK_GAP = [1.8, 5.5], DOUBLE_BLINK = 0.15;                // seconds between blinks; chance of a quick second one
+const isEye = m => /^mii_eye\./.test(m.name);
+function lidTexture(map, eye, shut) {
+  const img = map.image, c = document.createElement('canvas');
+  c.width = img.width; c.height = img.height;
+  const g = c.getContext('2d'), mix = (a, b) => a + (b - a) * shut;
+  g.scale(c.width / 512, c.height / 512);
+  const { lash } = eye, [x0, x1] = lash.x, xm = (x0 + x1) / 2;
+  const yEnd = mix(lash.open[0], lash.shut[0]), yMid = mix(lash.open[1], lash.shut[1]), yCtl = 2 * yMid - yEnd;   // the curve passes through yMid
+  const [ix, iy, ir] = eye.iris;
+  g.save();                                                       // iris: only what is still below the lid
+  g.beginPath(); g.moveTo(x0, yEnd); g.quadraticCurveTo(xm, yCtl, x1, yEnd); g.lineTo(x1, 512); g.lineTo(x0, 512); g.clip();
+  g.beginPath(); g.rect(0, 0, 512, iy + ir + (lash.shut[1] - iy - ir) * shut ** 6); g.clip();   // the lower lid comes up at the end, so nothing shows when shut
+  g.beginPath(); g.arc(ix, iy, ir, 0, Math.PI * 2); g.fill();
+  g.restore();
+  g.lineWidth = lash.width;
+  g.beginPath(); g.moveTo(x0, yEnd); g.quadraticCurveTo(xm, yCtl, x1, yEnd); g.stroke();
+  const k = img.height / 512;                                     // the crease above the eye follows the lid a little
+  g.drawImage(img, 0, 0, img.width, eye.crease * k, 0, 14 * shut, 512, eye.crease);
+  const tex = new THREE.CanvasTexture(c);
+  tex.flipY = false; tex.colorSpace = map.colorSpace; tex.wrapS = map.wrapS; tex.wrapT = map.wrapT; tex.anisotropy = map.anisotropy;
+  renderer.initTexture(tex);                                      // upload now so the first blink doesn't hitch
+  return tex;
+}
+for (const ch of CHARS) {
+  if (!ch.eye) continue;
+  ch.lids = new Map();                                            // eye material name -> its frames, open to shut
+  ch.gltf.scene.traverse(o => {
+    for (const m of [].concat(o.material || [])) {
+      if (!isEye(m) || !m.map || ch.lids.has(m.name)) continue;
+      ch.lids.set(m.name, [m.map, ...Array.from({ length: LID_FRAMES }, (_, i) => lidTexture(m.map, ch.eye, (i + 1) / LID_FRAMES))]);
+    }
+  });
+}
+// one per dancer, so two dancers with the same face don't blink together
+class Blinker {
+  constructor(model, lids) {
+    this.eyes = [];
+    model.traverse(o => {
+      if (!o.isMesh || Array.isArray(o.material) || !lids.has(o.material.name)) return;
+      o.material = o.material.clone();                            // clones of a model share materials
+      this.eyes.push({ mat: o.material, frames: lids.get(o.material.name) });
+    });
+    this.frame = 0; this.t = -Math.random() * BLINK_GAP[1];       // negative: seconds until the next blink
+  }
+  update(dt) {
+    this.t += dt;
+    let shut = 0;
+    if (this.t >= BLINK_CLOSE + BLINK_HOLD + BLINK_OPEN) {
+      this.t = Math.random() < DOUBLE_BLINK ? -0.12 : -(BLINK_GAP[0] + Math.random() * (BLINK_GAP[1] - BLINK_GAP[0]));
+    } else if (this.t > 0) {
+      const down = Math.min(this.t / BLINK_CLOSE, 1), up = Math.max((this.t - BLINK_CLOSE - BLINK_HOLD) / BLINK_OPEN, 0);
+      shut = down * (1 - up * up * (3 - 2 * up));
+    }
+    const frame = Math.round(shut * LID_FRAMES);
+    if (frame === this.frame) return;
+    this.frame = frame;
+    for (const e of this.eyes) e.mat.map = e.frames[frame];
+  }
+}
+
 function prepClips() {
   const out = {};
   // walk: trim the duplicated loop frame (frame 31 == frame 1)
@@ -429,6 +497,7 @@ class Dancer {
         if (transparent) mats.forEach(m => { m.depthWrite = false; });
       }
     });
+    this.blinker = char.lids ? new Blinker(this.model, char.lids) : null;
     this.mixer = new THREE.AnimationMixer(this.model);
     this.actions = {
       idle: this.mixer.clipAction(clips.idle),
@@ -535,6 +604,7 @@ class Dancer {
     this.gentle = true;                                                            // any turning happens gradually during the walk
   }
   update(dt) {
+    this.blinker?.update(dt);
     if (this.waitUntil !== null && (musicTime() >= this.waitUntil || musicTime() < this.waitUntil - 2 * BAR)) { this.waitUntil = null; this.setState('dance', FADE, ENTER_TIME); }
     if (this.state === 'scrub') this.actions.scrub.time = scrub.frame / 30;
     if (this.state === 'dance') {
