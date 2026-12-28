@@ -740,7 +740,10 @@ function ringPoses() {                                            // side -> [up
   for (const [name, p] of Object.entries(RING_POSES)) out[name] = solve(p);
   return out;
 }
-const ringBeat = () => (musicTime() - gridOffset()) / BEAT - phrase * 4;       // beats since the "1" of an eight-count; whole numbers are the counts
+// The eight-count the dances are lined up with was tuned by ear for them, and its "1" is the last beat (8) of the song's own count: in both
+// songs the kick marks the beat after it. The ring counts like the song does, so its 2, 4, 6 and 8 are the backbeat.
+const SONG_ONE = 1;                                               // beats from the dances' "1" to the song's
+const ringBeat = () => (musicTime() - gridOffset()) / BEAT - phrase * 4 - SONG_ONE;       // beats since the song's "1"; whole numbers are the counts
 const ringMove = (beat, place) => RING_MOVES[(((Math.floor(beat / 8 / RING_EIGHTS) + place) % RING_MOVES.length) + RING_MOVES.length) % RING_MOVES.length];
 const clapAt = beat => ((((beat - 1) / 2) % 1) + 1) % 1;           // 0 = clapping, on counts 2, 4, 6 and 8
 for (const ch of CHARS) withChar(ch, () => { ch.clips = prepClips(); ch.poses = ringPoses(); });
