@@ -892,6 +892,9 @@ class Dancer {
         const transparent = mats.some(m => m.transparent);
         o.castShadow = !transparent;
         if (transparent) mats.forEach(m => { m.depthWrite = false; });
+        // The face parts are see-through sprites a few cm apart, sorted by their centres, so a tilted head could draw an eye or the blush over
+        // the glasses. Glasses always go last; heads and hair still hide them, because those are solid.
+        if (mats.some(m => /^mii_glasses/.test(m.name))) o.renderOrder = 1;
       }
     });
     this.blinker = char.lids ? new Blinker(this.model, char.lids) : null;
