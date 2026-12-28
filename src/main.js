@@ -833,10 +833,10 @@ class Dancer {
         this.danceFrac = Math.max(0, el) / loop;
       }
     }
-    this.smiler?.update(dt, this.mocapFrame());
     this.undoTransition();
     this.mixer.update(dt);
     this.applyTransition(dt);
+    this.smiler?.update(dt, this.mocapFrame());
     if (this.state === 'walk' && this.target) {
       const d = this.target.clone().sub(this.root.position); d.y = 0;
       const dist = d.length();
