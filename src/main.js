@@ -709,7 +709,82 @@ function groundClamp(clip) {
   hipT.times = times; hipT.values = vals;
   console.info(`groundClamp: raised hip up to ${Math.max(...sm).toFixed(3)} m on ${sm.filter(v => v > 0.002).length}/${nF} frames`);
 }
-for (const ch of CHARS) withChar(ch, () => { ch.clips = prepClips(); });
+
+// ---------- waiting in the ring ----------
+// While someone else has the middle, everybody in the ring keeps busy: clapping on 2, 4, 6 and 8, grooving from foot to foot, or watching
+// with hands on hips. There is no mocap for these: the arms move between a few poses worked out below for each character's own arm length,
+// and the body moves on top of the idle, all placed by the music clock.
+const RING_MOVES = ['clap', 'groove', 'clap', 'watch'];           // each dancer goes through these, one step apart from their neighbour, so half the ring always claps
+const RING_EIGHTS = 2;                                            // eight-counts before moving on to the next one
+const RING_FADE = 0.5;                                            // seconds to ease from one to the next
+const LOOK_MAX = 0.9, LOOK_EASE = 5;                              // how far heads turn to follow whoever is in the middle (radians), and how fast
+const SIDES = ['L', 'R'], ARM = ['bicep', 'forearm', 'hand'], LEG = ['thigh', 'calf', 'foot'];
+const _u = new THREE.Vector3(), _v = new THREE.Vector3(), _r = new THREE.Quaternion(), _w = new THREE.Quaternion();
+const posOf = o => o.getWorldPosition(new THREE.Vector3());
+function turnBone(b, r) {                                         // rotate a bone by a world-space rotation
+  b.getWorldQuaternion(_w).premultiply(r);
+  b.quaternion.copy(b.parent.getWorldQuaternion(new THREE.Quaternion()).invert().multiply(_w)); b.updateWorldMatrix(false, true);
+}
+// put the end of a two-bone limb on `to`, with the elbow or knee pointing toward `pole` (a direction)
+function placeLimb([upper, lower, end], to, pole) {
+  const S = posOf(upper), a = S.distanceTo(posOf(lower)), b = posOf(lower).distanceTo(posOf(end));
+  const dir = to.clone().sub(S), dist = THREE.MathUtils.clamp(dir.length(), Math.abs(a - b) + 1e-3, a + b - 1e-4); dir.normalize();
+  const along = (a * a + dist * dist - b * b) / (2 * dist), out = Math.sqrt(Math.max(a * a - along * along, 0));
+  const joint = S.clone().addScaledVector(dir, along).addScaledVector(pole.clone().addScaledVector(dir, -pole.dot(dir)).normalize(), out);
+  const aim = (bone, tip, at) => { const o = posOf(bone); turnBone(bone, _r.setFromUnitVectors(_u.copy(posOf(tip)).sub(o).normalize(), _v.copy(at).sub(o).normalize())); };
+  aim(upper, lower, joint);
+  aim(lower, end, S.addScaledVector(dir, dist));
+}
+// arm poses, for the left arm: where the wrist goes (x out from where the hands touch, y from the shoulder, z forward; all in arm lengths),
+// where the elbow points, and how far the hand swings up from hanging (radians)
+const PALM = 0.035;                                               // wrist to the middle when the hands touch, metres
+const RING_POSES = {
+  swingUp: { wrist: [0.27, -0.42, 0.60], elbow: [0.6, -1, -0.5], hand: 1.9 },
+  swingDown: { wrist: [0.44, -0.72, 0.22], elbow: [0.6, -0.3, -1], hand: 1.1 },
+  hips: { wrist: [0.39, -0.80, 0.10], elbow: [1, 0, -0.5], hand: 0.5 },
+};
+// the clap, from Ellen's own video: together below the chin on the count, up and apart, a big scoop down and out on the count between,
+// back up wide, and in. `at` runs over the two counts from one clap to the next.
+const CLAP_KEYS = [
+  { at: 0, wrist: [0, -0.22, 0.72], elbow: [0.8, -1, -0.2], hand: 2.4 },
+  { at: 0.13, wrist: [0, -0.20, 0.72], elbow: [0.8, -1, -0.2], hand: 2.5 },
+  { at: 0.34, wrist: [0.58, -0.02, 0.58], elbow: [0.8, -1, -0.3], hand: 2.6 },
+  { at: 0.60, wrist: [0.78, -0.55, 0.38], elbow: [0.6, -0.8, -0.8], hand: 1.6 },
+  { at: 0.84, wrist: [0.72, -0.06, 0.50], elbow: [0.8, -1, -0.3], hand: 2.4 },
+];
+const CLAP_STEPS = 48;                                            // the clap is worked out at this many moments
+function clapPose(at) {                                           // a smooth curve through the keys; still while the hands are together
+  const n = CLAP_KEYS.length, key = i => ({ ...CLAP_KEYS[(i + n) % n], at: CLAP_KEYS[(i + n) % n].at + Math.floor(i / n) });
+  let i = 0; while (i < n - 1 && CLAP_KEYS[i + 1].at <= at) i++;
+  const K = [i - 1, i, i + 1, i + 2].map(key), d = K[2].at - K[1].at, u = (at - K[1].at) / d;
+  const slope = (f, k) => (K[k].wrist[0] === 0 ? 0 : (f(K[k + 1]) - f(K[k - 1])) / (K[k + 1].at - K[k - 1].at) * d);
+  const mix = f => { const a = f(K[1]), b = f(K[2]), u2 = u * u, u3 = u2 * u; return (2 * u3 - 3 * u2 + 1) * a + (u3 - 2 * u2 + u) * slope(f, 1) + (3 * u2 - 2 * u3) * b + (u3 - u2) * slope(f, 2); };
+  return { wrist: [0, 1, 2].map(c => mix(k => k.wrist[c])), elbow: [0, 1, 2].map(c => mix(k => k.elbow[c])), hand: mix(k => k.hand) };
+}
+function ringPoses() {                                            // side -> [upper arm, forearm, hand] rotations, for each pose and each moment of the clap
+  const { root, pose } = getRig();
+  pose(clipsByName.stand, 0);
+  const solve = p => Object.fromEntries(SIDES.map(s => {
+    const m = s === 'L' ? 1 : -1, bones = ARM.map(n => root.getObjectByName(n + s)), rest = bones.map(b => b.quaternion.clone());
+    const S = posOf(bones[0]), len = S.distanceTo(posOf(bones[1])) + posOf(bones[1]).distanceTo(posOf(bones[2]));
+    const hang = bones[2].getWorldQuaternion(new THREE.Quaternion()).premultiply(_r.setFromAxisAngle(_u.set(1, 0, 0), -p.hand));
+    placeLimb(bones, new THREE.Vector3(m * (PALM + p.wrist[0] * len), S.y + p.wrist[1] * len, S.z + p.wrist[2] * len), new THREE.Vector3(m * p.elbow[0], p.elbow[1], p.elbow[2]));
+    bones[2].quaternion.copy(bones[1].getWorldQuaternion(new THREE.Quaternion()).invert().multiply(hang));
+    const out = bones.map(b => b.quaternion.clone());
+    bones.forEach((b, i) => { b.quaternion.copy(rest[i]); }); root.updateMatrixWorld(true);
+    return [s, out];
+  }));
+  const out = { clap: Array.from({ length: CLAP_STEPS }, (_, i) => solve(clapPose(i / CLAP_STEPS))) };
+  for (const [name, p] of Object.entries(RING_POSES)) out[name] = solve(p);
+  return out;
+}
+// The eight-count the dances are lined up with was tuned by ear for them, and its "1" is the last beat (8) of the song's own count: in both
+// songs the kick marks the beat after it. The ring counts like the song does, so its 2, 4, 6 and 8 are the backbeat.
+const SONG_ONE = 1;                                               // beats from the dances' "1" to the song's
+const ringBeat = () => (musicTime() - gridOffset()) / BEAT - phrase * 4 - SONG_ONE;       // beats since the song's "1"; whole numbers are the counts
+const ringMove = (beat, place) => RING_MOVES[(((Math.floor(beat / 8 / RING_EIGHTS) + place) % RING_MOVES.length) + RING_MOVES.length) % RING_MOVES.length];
+const clapAt = beat => ((((beat - 1) / 2) % 1) + 1) % 1;           // 0 = clapping, on counts 2, 4, 6 and 8
+for (const ch of CHARS) withChar(ch, () => { ch.clips = prepClips(); ch.poses = ringPoses(); });
 useChar(A);
 
 const scrub = { frame: 158 };
@@ -832,6 +907,7 @@ class Dancer {
     this.danceDur = clips[danceClip].duration;
     this.actions.dance.timeScale = 0;       // dance time is driven by the music clock, not the mixer
     this.danceStart = 0; this.waitUntil = null;
+    this.slot = null;                // cypher: the synced start this walk to the middle is timed for
     this.bones = [];
     this.model.traverse(o => {
       if (!o.isBone) return;
@@ -839,6 +915,8 @@ class Dancer {
       this.bones.push({ bone: o, depth, root: o.name === 'hip', q: new THREE.Quaternion(), p: new THREE.Vector3(), mq: new THREE.Quaternion(), mp: new THREE.Vector3(), ov: false });
     });
     this.tr = null;
+    this.ring = { clap: 0, groove: 0, watch: 0 }; this.look = 0; this.lastBeat = 0;      // how much of each ring move is showing, and which way the head is turned
+    this.part = Object.fromEntries(this.bones.map(b => [b.bone.name, b]));
     this.state = null;
     this.target = null;
     this.yaw = 0;
@@ -861,6 +939,8 @@ class Dancer {
     return this.state === 'dance' ? this.char.tune.startFrame + (this.actions.dance.time - this.introT()) * 30 : null;
   }
   introT() { return introOf(this.char.tune); }                                  // seconds of unsynced mocap run-up before this character's synced start
+  danceEnd() { return this.danceStart + (loopDance ? Infinity : (this.danceDur - this.introT()) / this.rate()); }   // music time when the choreography is over
+  curtain(start) { return start - this.introT() - ENTER_TIME; }                 // music time to be on the spot for a dance whose synced start is `start`
   rate() { return speed * this.char.tune.beatFrames / MOCAP_BEAT_FRAMES; }      // playback rate: the song's tempo fit, scaled for this character's own mocap beat
   get room() { return this.char.rooms[this.danceName]; }
   claims() {                                  // the floor this dancer needs, as circles
@@ -911,6 +991,8 @@ class Dancer {
   snapshot(dur) {
     for (const b of this.bones) { b.q.copy(b.bone.quaternion); b.p.copy(b.bone.position); }
     this.tr = { t: 0, dur };
+    for (const k in this.ring) this.ring[k] = 0;      // the remembered pose already has the ring move in it
+    this.look = 0;
   }
   // The mixer only writes a bone when its own cached value changes (static idle tracks never do), so any
   // override must be undone before the next mixer.update or the bone stays stuck on the overridden value.
@@ -934,6 +1016,61 @@ class Dancer {
     }
     if (done) this.tr = null;
   }
+  // in the ring with nothing to do: not the one in the middle, and not about to dance
+  get waiting() { return cypher.on && this.state === 'idle' && !this.target && this.waitUntil === null && cypher.current !== this; }
+  // clap, groove or watch on top of whatever the clips are playing
+  ringMoves(dt) {
+    const beat = ringBeat(), now = this.waiting ? ringMove(beat, dancers.indexOf(this)) : null, w = this.ring;
+    let all = 0;
+    for (const k in w) { w[k] = THREE.MathUtils.clamp(w[k] + (k === now ? dt : -dt) / RING_FADE, 0, 1); all += w[k]; }
+    // follow whoever has the middle, or is on the way there
+    let to = 0;
+    if (now && cypher.current) {
+      cypher.current.part.hip.bone.getWorldPosition(_v).sub(this.root.position);
+      to = THREE.MathUtils.clamp(angleDiff(this.yaw, Math.atan2(_v.x, _v.z)), -LOOK_MAX, LOOK_MAX);
+    }
+    this.look += (to - this.look) * (1 - Math.exp(-LOOK_EASE * dt));
+    if (all <= 0 && Math.abs(this.look) < 1e-3) return;
+    const own = name => {                             // about to change this bone: keep the clip's value for undoTransition
+      const b = this.part[name];
+      if (!b.ov) { b.mq.copy(b.bone.quaternion); b.mp.copy(b.bone.position); b.ov = true; }
+      return b.bone;
+    };
+    const clap = ease(w.clap), groove = ease(w.groove), watch = ease(w.watch);
+    const side = Math.cos(Math.PI * beat), down = 0.5 + 0.5 * Math.cos(2 * Math.PI * beat);   // side: one foot on each count; down: lowest on the count
+    const slow = Math.sin(Math.PI * beat / 8), k = this.char.legs;
+    this.root.rotation.y = this.yaw; this.root.updateWorldMatrix(true, true);
+    // hips: shift over one foot, knees giving on the count, feet staying where they are
+    const legs = SIDES.map(s => LEG.map(n => own(n + s))), feet = legs.map(l => [posOf(l[2]), l[2].getWorldQuaternion(new THREE.Quaternion())]);
+    const fwd = new THREE.Vector3(Math.sin(this.yaw), 0, Math.cos(this.yaw)), left = new THREE.Vector3(fwd.z, 0, -fwd.x), up = new THREE.Vector3(0, 1, 0);
+    const over = (0.05 * side * groove + 0.03 * slow * watch) * k, hip = own('hip');
+    hip.position.x += over;                           // the hip's parent is not rotated, so its x is her left
+    hip.position.y -= ((0.012 + 0.035 * down) * groove + (0.008 + 0.022 * down) * clap + 0.008 * watch) * k;
+    hip.updateWorldMatrix(false, true);
+    const tilt = (name, axis, angle) => turnBone(own(name), new THREE.Quaternion().setFromAxisAngle(axis, angle));
+    tilt('hip', fwd, 0.05 * side * groove + 0.04 * slow * watch);
+    legs.forEach((l, i) => {
+      placeLimb(l, feet[i][0], fwd);
+      l[2].quaternion.copy(l[1].getWorldQuaternion(_w).invert().multiply(feet[i][1])); l[2].updateWorldMatrix(false, true);
+    });
+    // chest and head
+    tilt('spine001', fwd, -0.10 * side * groove - 0.06 * slow * watch);
+    tilt('spine002', up, 0.14 * side * groove);
+    tilt('neck', up, this.look * 0.4);
+    tilt('head', up, this.look * 0.6 - 0.10 * side * groove);
+    tilt('head', left, (0.07 * groove + 0.05 * clap + 0.04 * watch) * down);
+    // arms
+    const sum = clap + groove + watch, P = this.char.poses, c = clapAt(beat) * CLAP_STEPS, c0 = P.clap[Math.floor(c) % CLAP_STEPS], c1 = P.clap[(Math.floor(c) + 1) % CLAP_STEPS];
+    if (sum > 0) for (const s of SIDES) {
+      const swing = 0.5 + (s === 'L' ? 0.5 : -0.5) * side;
+      ARM.forEach((n, i) => {
+        const q = own(n + s).quaternion, mix = new THREE.Quaternion().slerpQuaternions(c0[s][i], c1[s][i], c % 1);
+        mix.slerp(_r.slerpQuaternions(P.swingDown[s][i], P.swingUp[s][i], swing), groove / Math.max(clap + groove, 1e-6));
+        mix.slerp(P.hips[s][i], watch / sum);
+        q.slerp(mix, Math.min(sum, 1));
+      });
+    }
+  }
   setState(next, fade = FADE, soft = 0) {
     if (this.state === next) return;
     if (soft) this.snapshot(soft);
@@ -950,7 +1087,7 @@ class Dancer {
   }
   walkTo(point, soft = 0) {
     this.target = point.clone().setY(0); this.route = []; this.path = []; this.wish = null;
-    this.faceYaw = null; this.waitUntil = null; this.gentle = false;
+    this.faceYaw = null; this.waitUntil = null; this.gentle = false; this.slot = null;
     this.setState('walk', FADE, soft);
   }
   goHome(soft = 0) {          // back to her place in the ring, then face the middle
@@ -982,6 +1119,9 @@ class Dancer {
   }
   update(dt) {
     this.blinker?.update(dt);
+    const beat = ringBeat();
+    if (this.state === 'idle' && Math.abs(beat - this.lastBeat - dt / BEAT) > 0.25) this.snapshot(RING_FADE);   // the music jumped (new song, new tempo): ease over to the new count
+    this.lastBeat = beat;
     if (this.waitUntil !== null && (musicTime() >= this.waitUntil || musicTime() < this.waitUntil - 2 * BAR)) { this.waitUntil = null; this.setState('dance', FADE, ENTER_TIME); }
     if (this.state === 'scrub') this.actions.scrub.time = scrub.frame / 30;
     if (this.state === 'dance') {
@@ -1029,25 +1169,23 @@ class Dancer {
         this.faceYaw = Math.atan2(toCam.x, toCam.z);
         // wait (idle) for the next bar line, then launch the choreography on the one
         this.setState('idle');
-        this.danceStart = nextDanceStart(musicTime() + this.introT());          // leave room for the run-up before the synced start
-        this.waitUntil = this.danceStart - this.introT() - ENTER_TIME;
+        const early = this.slot === null ? Infinity : this.curtain(this.slot) - musicTime();   // seconds in hand; a walk timed by the cypher has next to none
+        this.danceStart = Math.abs(early) < 1 ? this.slot : nextDanceStart(musicTime() + this.introT());          // leave room for the run-up before the synced start
+        this.waitUntil = this.curtain(this.danceStart); this.slot = null;
       } else {
+        // on the way to a slot in the cypher: walk a little faster or slower to get there right on time
+        const pace = this.slot === null ? 1 : THREE.MathUtils.clamp((dist - ARRIVE_DIST) / (WALK_SPEED * this.char.legs * Math.max(this.curtain(this.slot) - musicTime(), 0.01)), 0.8, 1.25);
         const w = { pos: this.root.position, yaw: this.yaw };
-        const align = stepWalk(w, this.target, this.gentle, this.char.legs, dt);
+        const align = stepWalk(w, this.target, this.gentle, this.char.legs * pace, dt);
         this.yaw = w.yaw;
-        this.actions.walk.timeScale = 0.4 + 0.6 * align;
+        this.actions.walk.timeScale = (0.4 + 0.6 * align) * pace;
       }
     } else if (this.faceYaw !== null) {
       const diff = angleDiff(this.yaw, this.faceYaw);
       this.yaw += Math.sign(diff) * Math.min(Math.abs(diff), TURN_SPEED * 0.6 * dt);
     }
     this.root.rotation.y = this.yaw;
-    // the ring bounces on the beat while the middle is someone else's (feet land on each beat)
-    let y = 0;
-    if (cypher.on && this.state === 'idle' && !this.target) {
-      const u = (musicTime() - gridOffset()) / BEAT; y = 0.05 * Math.sin(Math.PI * (u - Math.floor(u)));
-    }
-    this.root.position.y = y;
+    this.ringMoves(dt);
   }
 }
 
@@ -1060,20 +1198,43 @@ for (let i = 0; i < DANCER_COUNT; i++) {
   if (CYPHER) d.yaw = Math.atan2(-d.root.position.x, -d.root.position.z);   // everyone faces the middle
   dancers.push(d);
 }
-// the cypher: dancers ring the floor; one at a time takes the middle for a full dance, then rejoins the ring
+// the cypher: dancers ring the floor; one at a time takes the middle for a full dance, then rejoins the ring.
+// Dances can only start on an eight-count, so the next dancer stays in the ring until it's time to go, and walks in to arrive right on their start.
+const CLEAR_TIME = 2.5;             // seconds between the end of a dance and the next dancer reaching the middle, so the two pass each other with room
 const cypher = {
   on: CYPHER, order: [], idx: -1, current: null,
+  next: null,                       // on the way in while `current` is still finishing
+  plan: null,                       // who goes next, when they leave the ring, and the synced start they walk in for
   start() {
-    this.on = true; this.order = dancers.slice(); this.idx = -1; this.current = null;
-    for (const d of dancers) if (d.state !== 'idle' || d.target) { d.mission = null; d.goHome(d.state === 'dance' ? RETURN_TIME : 0); }
-    this.callNext();
+    this.on = true; this.order = dancers.slice(); this.idx = -1; this.current = this.next = this.plan = null;
+    for (const d of dancers) if (d.state !== 'idle' || d.target || d.waitUntil !== null) { d.mission = null; d.goHome(d.state === 'dance' ? RETURN_TIME : 0); }
   },
-  callNext() {
-    this.idx = (this.idx + 1) % this.order.length;
-    const d = this.order[this.idx]; this.current = d;
-    d.mission = 'perform'; d.walkTo(new THREE.Vector3(0, 0, 0));
+  stop() { this.on = false; this.current = this.next = this.plan = null; for (const d of dancers) { d.mission = null; d.slot = null; } },
+  tick() {
+    if (!this.on || this.next || (this.current && this.current.state !== 'dance')) return;
+    const now = musicTime(), free = this.current ? this.current.danceEnd() : -Infinity;      // when the middle is free
+    if (free === Infinity) return;
+    let i = this.idx, d = null;
+    for (let k = 1; k <= this.order.length && !d; k++) {                                     // next in line who is standing in the ring
+      const o = this.order[(this.idx + k) % this.order.length];
+      if (o !== this.current && o.state === 'idle' && !o.target && o.waitUntil === null) { d = o; i = (this.idx + k) % this.order.length; }
+    }
+    if (!d) return;
+    const p = this.plan, stale = !p || p.d !== d || Math.abs(p.free - free) > 0.01 || now > p.leave + 0.5 || p.leave > Math.max(now, free) + 2 * EIGHT;
+    if (stale) {
+      const walk = Math.max(0, Math.hypot(d.root.position.x, d.root.position.z) - ARRIVE_DIST) / (WALK_SPEED * d.char.legs);
+      const start = nextDanceStart(Math.max(now + walk, free + CLEAR_TIME) + ENTER_TIME + d.introT());
+      this.plan = { d, i, free, start, leave: d.curtain(start) - walk };
+    }
+    if (now < this.plan.leave) return;
+    d.mission = 'perform'; d.walkTo(new THREE.Vector3(0, 0, 0)); d.slot = this.plan.start;
+    this.idx = this.plan.i; this.plan = null;
+    if (this.current) this.next = d; else this.current = d;
   },
-  finished(d) { d.goHome(RETURN_TIME); if (d === this.current) this.callNext(); },
+  finished(d) {
+    d.goHome(RETURN_TIME);
+    if (d === this.current) { this.current = this.next; this.next = null; } else if (d === this.next) this.next = null;
+  },
 };
 let selected = dancers[0];
 function selectDancer(d) {          // the Sync tools follow the selected dancer's character
@@ -1118,6 +1279,7 @@ renderer.setAnimationLoop(() => {
   if (audio.paused) virtualT += dt;
   controls.update();
   syncUI.tick();
+  cypher.tick();
   for (const d of dancers) d.update(dt);
   for (const d of dancers) {          // name tags, well above the heads so they never cover the motion
     _tp.set(d.root.position.x, TAG_H + d.char.tall, d.root.position.z).project(camera);
@@ -1161,7 +1323,8 @@ const showSong = () => { nowEl.textContent = `♪ ${SONGS[songIdx].title} · ${+
 // dancers re-plan on a changed clock: anyone mid-dance walks off (or settles) and re-syncs; anyone waiting gets a fresh start
 function replanDancers() {
   for (const d of dancers) {
-    if (d.state === 'dance') { if (wander) d.wanderOff(); else d.rearm(); }
+    if (d.state === 'dance' && cypher.on) cypher.finished(d);      // the cypher sends the next dancer in on the new clock
+    else if (d.state === 'dance') { if (wander) d.wanderOff(); else d.rearm(); }
     else if (d.waitUntil !== null) d.rearm();
   }
 }
@@ -1238,7 +1401,7 @@ function setEnd(f) {
 }
 function shiftGrid(fn) {            // keep already-dancing dancers in step with the moved grid
   const before = gridOffset(); fn(); const delta = gridOffset() - before;
-  for (const d of dancers) d.danceStart += delta;
+  for (const d of dancers) { d.danceStart += delta; if (d.slot !== null) d.slot += delta; }
   refreshLabels();
 }
 $('fSlider').addEventListener('input', e => setStart(+e.target.value));
@@ -1279,9 +1442,9 @@ $('sSlider').addEventListener('input', e => { syncEnd = +e.target.value; refresh
 const setCypher = on => {
   if (on) { for (const d of dancers) d.wish = null; cypher.start(); }
   else {
-    cypher.on = false; cypher.current = null;
     const going = dancers.filter(d => d.state === 'walk' && d.target).map(d => [d, d.target]);
-    for (const [d] of going) { d.mission = null; d.target = null; }       // whoever was crossing the floor finishes the walk, now around the others
+    cypher.stop();
+    for (const [d] of going) d.target = null;                              // whoever was crossing the floor finishes the walk, now around the others
     for (const [d, to] of going) d.sendTo(to);
   }
   $('cypherBtn').textContent = on ? '◎ Cypher: on' : '◎ Cypher: off';
