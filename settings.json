@@ -55,6 +55,13 @@
       "introFrom": 44,
       "beatFrames": 17.476,
       "rev": 3
+    },
+    "dylan": {
+      "startFrame": 82,
+      "endFrame": 403,
+      "syncEnd": 362,
+      "introFrom": 12,
+      "beatFrames": 17.476
     }
   }
 }

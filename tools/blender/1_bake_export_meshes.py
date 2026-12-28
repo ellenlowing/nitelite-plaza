@@ -1,7 +1,12 @@
-# Stage 1: bake Jackie's face-sprite textures + flat colours into export-ready EXP_* meshes (same method as the first Mii)
+# Stage 1: bake a character's face-sprite textures + flat colours into export-ready EXP_* meshes (same method as the first Mii)
+#   TEX_DIR=/path/tex OUT=/path/stage1.blend blender -b character.blend --python 1_bake_export_meshes.py
+# The input blend is never overwritten (OUT must differ). Features left on "none" in the Mii Maker are skipped.
+# Beards, glasses, mustaches and wrinkles are not exported, even when they are picked in the blend.
 import bpy, numpy as np, os, json
 sc=bpy.context.scene; m=bpy.data.objects["Mii Armature"]
-OUT="/private/tmp/claude-501/s/648679702031/scratchpad/jk/tex"; os.makedirs(OUT,exist_ok=True)
+if bpy.context.mode!='OBJECT': bpy.ops.object.mode_set(mode='OBJECT')     # the file may have been saved in pose mode
+OUT=os.environ["TEX_DIR"]; os.makedirs(OUT,exist_ok=True)
+BLEND_OUT=os.environ["OUT"]; assert os.path.abspath(BLEND_OUT)!=bpy.data.filepath
 log={}
 # 1. evaluate in a neutral pose, helper-mesh armature modifiers off (they double-pose the arms).
 #    Not pose_position='REST': the "... picker" bones hold the chosen hair/head/eyes/mouth as pose offsets, and REST resets them to the default face.
@@ -30,7 +35,10 @@ bpy.context.view_layer.update(); dg=bpy.context.evaluated_depsgraph_get()
 col=bpy.data.collections.get("Mii Export") or bpy.data.collections.new("Mii Export")
 if col.name not in sc.collection.children: sc.collection.children.link(col)
 IDX={}
-parts=["body","head","hair","eye.L","eye.R","eyebrow.L","eyebrow.R","mouth","nose","makeup"]   # no glasses for Jackie
+parts=["body","head","hair","eye.L","eye.R","eyebrow.L","eyebrow.R","mouth","nose","makeup"]
+def picked(n):               # a feature left on "none" evaluates to a stub with the "none" material
+    return "none" not in {mt.name for mt in bpy.data.objects[n].evaluated_get(dg).data.materials if mt}
+parts=[n for n in parts if picked(n)]
 for n in parts:
     o=bpy.data.objects[n]; ev=o.evaluated_get(dg)
     me=bpy.data.meshes.new_from_object(ev,preserve_all_data_layers=True,depsgraph=dg); me.name="EXP_"+n
@@ -42,6 +50,9 @@ for n in parts:
         e.parent=None; e.matrix_world=o.matrix_world.copy()
         mod=e.modifiers.new("Armature",'ARMATURE'); mod.object=m
     IDX[n]=[p.material_index for p in me.polygons]
+    if n=="nose":                # noses list skin and line art in either order: always make skin 0 and the line art 1
+        art=[bool(mt) and mt.name.startswith("mii nose") for mt in me.materials]
+        IDX[n]=[int(art[i]) for i in IDX[n]]
     me.materials.clear()
 body_arm.show_viewport=state
 def restore(n):
@@ -56,7 +67,7 @@ for n,sl in {"body":["mii_shirt","mii_pants"],"head":["mii_skin"],"hair":["mii_h
     me=bpy.data.objects["EXP_"+n].data; me.materials.clear()
     for s in sl: me.materials.append(mats[s])
     restore(n)
-for n in ("eye.L","eye.R","eyebrow.L","eyebrow.R","mouth","makeup","nose"):
+for n in [p for p in parts if p not in ("body","head","hair")]:
     bpy.data.objects["EXP_"+n].data.materials.clear()
 # 2. bake each sprite material (emission bake: colour + alpha) to a PNG, then swap in a simple textured material
 sc.render.engine='CYCLES'; sc.cycles.samples=1; sc.cycles.device='CPU'
@@ -101,6 +112,7 @@ def set_em(tree,em,s):
     else:
         v=s[1]; em.inputs["Color"].default_value=(v[0],v[1],v[2],1) if hasattr(v,'__len__') else (v,v,v,1)
 for part,(mn,res) in sprite_parts.items():
+    if part not in parts: continue
     obj=bpy.data.objects["EXP_"+part]; me=obj.data; orig=bpy.data.materials[mn]
     restore(part)
     uvl=me.uv_layers["UVMap"]
@@ -147,5 +159,5 @@ for pb,mb in saved["basis"]: pb.matrix_basis=mb
 for c,mu in saved["cons"]: c.mute=mu
 for t,mu in saved["nla"]: t.mute=mu
 if ad: ad.action=saved["action"]
-bpy.ops.wm.save_as_mainfile(filepath="/private/tmp/claude-501/s/648679702031/scratchpad/jk/jackie_stage1.blend")
-print("JSON>>"+json.dumps({"log":log,"colors":C}))
+bpy.ops.wm.save_as_mainfile(filepath=BLEND_OUT)
+print("JSON>>"+json.dumps({"parts":parts,"log":log,"colors":C}))
