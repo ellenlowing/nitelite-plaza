@@ -439,6 +439,7 @@ function prepClips() {
     for (let i = 0; i < t.values.length; i += 4) { q.fromArray(t.values, i).slerp(q0, WALK_ELBOW_RELAX).toArray(t.values, i); }
   }
   out.idle = clipsByName.stand;
+  ctx.still = Math.max(roomFor(out.walk), roomFor(out.idle));
   // dances: trim the lead-in, loop it cleanly, pull the root back so dancers stay near where they stopped
   for (const name of danceNames) out[name] = buildDance(name);
   return out;
@@ -480,7 +481,23 @@ function buildDance(name) {
     }
     postureFix(clip);
     groundClamp(clip);
+    (ctx.rooms ??= {})[name] = roomFor(clip);
     return clip;
+}
+// how far from the spot she stands on any part of the body gets during a clip, metres
+function roomFor(clip) {
+  const { root, pose } = getRig(), v = new THREE.Vector3(), pts = [];
+  root.traverse(o => {
+    if (!o.isMesh) return;
+    const n = o.geometry.attributes.position.count, step = Math.max(1, Math.floor(n / 120));
+    for (let i = 0; i < n; i += step) pts.push([o, i]);
+  });
+  let r = 0;
+  for (let t = 0; t <= clip.duration; t += 0.1) {
+    pose(clip, t);
+    for (const [o, i] of pts) { o.getVertexPosition(i, v).applyMatrix4(o.matrixWorld); r = Math.max(r, Math.hypot(v.x, v.z)); }
+  }
+  return r;
 }
 // Level the feet and straighten the torso lean. The retarget aimed the Mii's bones along the mocap's,
 // which leaves the feet pitched toes-down (heels in the air) and the body leaning further forward than the idle.
@@ -612,6 +629,88 @@ const _q = new THREE.Quaternion();
 // ---------- dancer ----------
 const angleDiff = (a, b) => Math.atan2(Math.sin(b - a), Math.cos(b - a));
 
+// one step of a walk toward `target`; w = { pos, yaw }. Returns how squarely she faces the way she's going (0..1).
+function stepWalk(w, target, gentle, pace, dt) {
+  const dx = target.x - w.pos.x, dz = target.z - w.pos.z, dist = Math.hypot(dx, dz);
+  const want = Math.atan2(dx, dz);              // the model faces +Z
+  const diff = angleDiff(w.yaw, want);
+  w.yaw += Math.sign(diff) * Math.min(Math.abs(diff), (gentle ? TURN_SPEED * 0.3 : TURN_SPEED) * dt);
+  // walk only once mostly facing the target
+  const align = Math.max(gentle ? 0.6 : 0, Math.cos(angleDiff(w.yaw, want)));   // gentle walks keep moving while they turn
+  const move = Math.min(dist, WALK_SPEED * pace * dt * align * align);
+  w.pos.x += dx / dist * move; w.pos.z += dz / dist * move;
+  return align;
+}
+
+// ---------- personal space (free roam) ----------
+// Every dancer claims the floor they are using: the spot they stand or dance on, or the path they are walking plus room
+// to dance at the end of it. A new walk may only cross floor nobody else has claimed, so two dancers never meet.
+const ROOM_GAP = 0.15;                // clear floor kept between two dancers, metres
+const PASS_DIST = 0.15;               // a corner of a route counts as reached from here
+const ROUTE_CELL = 0.25;              // grid size for finding a way around, metres
+const ROUTE_WAIT = 4;                 // seconds a clicked dancer waits for the way to clear before settling for the nearest spot they can reach
+const claimsOf = others => others.flatMap(o => o.claims());
+const clearance = (x, z, claims) => { let m = Infinity; for (const c of claims) m = Math.min(m, Math.hypot(x - c.x, z - c.z) - c.r); return m; };
+// dancers who already stand too close (a very full floor) may still walk apart, just never closer
+const loosen = (d, claims) => claims.map(c => ({ ...c, r: Math.min(c.r, Math.hypot(d.root.position.x - c.x, d.root.position.z - c.z) - d.char.still - ROOM_GAP) }));
+function tracePath(d, stops, gentle) {          // the floor a walk through `stops` will really cover, turns included
+  const w = { pos: d.root.position.clone(), yaw: d.yaw }, path = [w.pos.clone()];
+  let last = path[0];
+  stops.forEach((s, i) => {
+    const near = i === stops.length - 1 ? ARRIVE_DIST : PASS_DIST;
+    for (let n = 0; n < 2000 && Math.hypot(s.x - w.pos.x, s.z - w.pos.z) >= near; n++) {
+      stepWalk(w, s, gentle, d.char.legs, 1 / 30);
+      if (last.distanceTo(w.pos) > 0.12) path.push(last = w.pos.clone());
+    }
+  });
+  path.push(stops[stops.length - 1].clone());
+  return path;
+}
+const pathClear = (d, path, claims) => path.every(p => clearance(p.x, p.z, claims) >= d.char.still + ROOM_GAP);
+// a way to the free spot closest to `to`, around everyone else: { stops, off } (off = how far that spot is from `to`), or null
+function findRoute(d, to, claims, loose) {
+  const lim = FLOOR_RADIUS - 0.4, half = Math.ceil(lim / ROUTE_CELL), W = 2 * half + 1, from = d.root.position;
+  const walk = d.char.still + ROOM_GAP + 0.05, at = i => new THREE.Vector3((i % W - half) * ROUTE_CELL, 0, (Math.floor(i / W) - half) * ROUTE_CELL);
+  const open = new Uint8Array(W * W), prev = new Int32Array(W * W).fill(-2), cost = new Float32Array(W * W).fill(Infinity);
+  for (let i = 0; i < W * W; i++) { const p = at(i); open[i] = Math.hypot(p.x, p.z) <= lim && clearance(p.x, p.z, loose) >= walk ? 1 : 0; }
+  const lineClear = (a, b) => {
+    const n = Math.max(1, Math.ceil(a.distanceTo(b) / 0.1));
+    for (let k = 1; k <= n; k++) if (clearance(a.x + (b.x - a.x) * k / n, a.z + (b.z - a.z) * k / n, loose) < walk) return false;
+    return true;
+  };
+  // flood the reachable floor from the grid points next to her
+  let wave = [];
+  for (let i = 0; i < W * W; i++) {
+    const p = at(i), l = p.distanceTo(from);
+    if (open[i] && l < ROUTE_CELL * 1.5 && lineClear(from, p)) { prev[i] = -1; cost[i] = l; wave.push(i); }
+  }
+  while (wave.length) {
+    const next = new Set();
+    for (const i of wave) for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) {
+      const x = i % W + dx, z = Math.floor(i / W) + dz, j = z * W + x;
+      if ((!dx && !dz) || x < 0 || z < 0 || x >= W || z >= W || !open[j]) continue;
+      const c = cost[i] + Math.hypot(dx, dz) * ROUTE_CELL;
+      if (c < cost[j] - 1e-4) { cost[j] = c; prev[j] = i; next.add(j); }
+    }
+    wave = [...next];
+  }
+  let end = -1, off = Infinity;
+  for (let i = 0; i < W * W; i++) {
+    if (prev[i] === -2) continue;
+    const p = at(i), l = p.distanceTo(to);
+    if (l < off && clearance(p.x, p.z, claims) >= d.room + ROOM_GAP) { off = l; end = i; }
+  }
+  if (end < 0) return null;
+  const cells = []; for (let i = end; i >= 0; i = prev[i]) cells.unshift(at(i));
+  if (off < ROUTE_CELL && clearance(to.x, to.z, claims) >= d.room + ROOM_GAP && lineClear(cells[cells.length - 1], to)) { cells.push(to.clone()); off = 0; }
+  const stops = [];                               // keep only the corners
+  for (let a = from, k = 0; k < cells.length;) {
+    let far = k; for (let j = cells.length - 1; j > k; j--) if (lineClear(a, cells[j])) { far = j; break; }
+    stops.push(a = cells[far]); k = far + 1;
+  }
+  return { stops, off };
+}
+
 class Dancer {
   constructor({ position, char, danceClip = 'dance_1' }) {
     this.char = char;
@@ -655,6 +754,9 @@ class Dancer {
     this.target = null;
     this.yaw = 0;
     this.faceYaw = null;
+    this.route = []; this.path = [];    // free roam: corners still to walk to, and the floor claimed for the walk
+    this.wish = null;                   // a clicked spot she can't get to yet
+    this.settling = null;               // the spot she just danced on, hers until the last pose has settled
     this.setState('idle');
     // remember the exact pose she has on first load, to return to after a dance
     this.mixer.update(0);
@@ -667,6 +769,43 @@ class Dancer {
   }
   introT() { return introOf(this.char.tune); }                                  // seconds of unsynced mocap run-up before this character's synced start
   rate() { return speed * this.char.tune.beatFrames / MOCAP_BEAT_FRAMES; }      // playback rate: the song's tempo fit, scaled for this character's own mocap beat
+  get room() { return this.char.rooms[this.danceName]; }
+  claims() {                                  // the floor this dancer needs, as circles
+    const { x, z } = this.root.position, { still } = this.char, out = [];
+    const dancing = this.state === 'dance' || this.state === 'scrub' || this.waitUntil !== null;
+    out.push({ x, z, r: dancing ? this.room : still });
+    if (this.settling) out.push({ x: this.settling.x, z: this.settling.z, r: this.room });
+    if (this.state === 'walk' && this.target) {
+      for (const p of this.path) out.push({ x: p.x, z: p.z, r: still });
+      const end = this.route[this.route.length - 1] ?? this.target;
+      out.push({ x: end.x, z: end.z, r: this.room });
+    }
+    return out;
+  }
+  others() { return dancers.filter(o => o !== this); }
+  follow(stops, path, soft = 0) {             // walk a checked route
+    this.walkTo(stops[0], soft);
+    this.route = stops.slice(1).map(p => p.clone().setY(0)); this.path = path;
+  }
+  // go to `point` without crossing anyone; around them if needed, and to the closest free spot if it's taken. False: no way through yet.
+  goClear(point, anywhere = false) {
+    const claims = claimsOf(this.others()), loose = loosen(this, claims), to = point.clone().setY(0);
+    let stops = [to], path = tracePath(this, stops, false);
+    if (clearance(to.x, to.z, claims) < this.room + ROOM_GAP || !pathClear(this, path, loose)) {
+      const found = findRoute(this, to, claims, loose);
+      if (!found || (found.off > 2.5 && !anywhere)) return false;
+      stops = found.stops; path = tracePath(this, stops, false);
+    }
+    this.follow(stops, path);
+    return true;
+  }
+  sendTo(point) {
+    this.mission = null; this.wish = null;
+    if (this.goClear(point)) return;
+    this.target = null; this.route = []; this.path = []; this.waitUntil = null;
+    this.setState('idle', FADE, this.state === 'dance' ? RETURN_TIME : 0);         // stand aside until the way is clear
+    this.wish = { point: point.clone(), t: 0, next: 0.25 };
+  }
   setDance(clip) {
     const st = this.state;
     this.mixer.stopAllAction();
@@ -705,6 +844,7 @@ class Dancer {
   setState(next, fade = FADE, soft = 0) {
     if (this.state === next) return;
     if (soft) this.snapshot(soft);
+    if (this.state === 'dance') this.settling = { x: this.root.position.x, z: this.root.position.z, t: RETURN_TIME + MAX_STAGGER };
     if (next === 'idle' && this.state === 'dance') {          // back to the original standing pose
       this.mixer.stopAllAction();
       for (const b of this.bones) { b.bone.quaternion.copy(b.q0); b.bone.position.copy(b.p0); b.bone.scale.copy(b.s0); }
@@ -716,7 +856,7 @@ class Dancer {
     this.state = next;
   }
   walkTo(point, soft = 0) {
-    this.target = point.clone().setY(0);
+    this.target = point.clone().setY(0); this.route = []; this.path = []; this.wish = null;
     this.faceYaw = null; this.waitUntil = null; this.gentle = false;
     this.setState('walk', FADE, soft);
   }
@@ -730,13 +870,22 @@ class Dancer {
     this.danceStart = nextDanceStart(musicTime() + this.introT());
     this.waitUntil = this.danceStart - this.introT() - ENTER_TIME;
   }
-  wanderOff() {      // walk straight ahead the way she's facing; the dance pose settles into the walk
-    const r = WANDER_MIN + Math.random() * (WANDER_MAX - WANDER_MIN);
-    const p = this.root.position.clone().add(new THREE.Vector3(Math.sin(this.yaw) * r, 0, Math.cos(this.yaw) * r));
-    const edge = Math.hypot(p.x, p.z), lim = FLOOR_RADIUS - 0.8;
-    if (edge > lim) p.multiplyScalar((lim * 0.85) / edge);                         // near the rim: bend the path back inward
-    this.walkTo(p, RETURN_TIME);
-    this.gentle = true;                                                            // any turning happens gradually during the walk
+  wanderOff() {      // walk on the way she's facing, or the nearest direction with free floor; the dance pose settles into the walk
+    const lim = FLOOR_RADIUS - 0.8, claims = claimsOf(this.others()), loose = loosen(this, claims), side = Math.random() < 0.5 ? 1 : -1;
+    for (let k = 0; k < 36; k++) {
+      const turn = Math.ceil(Math.floor(k / 2) / 2) * (Math.floor(k / 2) % 2 ? side : -side) * (Math.PI / 9);   // 0, then 20 degrees to either side, 40... two distances each
+      const r = WANDER_MIN + Math.random() * (WANDER_MAX - WANDER_MIN);
+      const p = this.root.position.clone().add(new THREE.Vector3(Math.sin(this.yaw + turn) * r, 0, Math.cos(this.yaw + turn) * r)).setY(0);
+      const edge = Math.hypot(p.x, p.z);
+      if (edge > lim) p.multiplyScalar((lim * 0.85) / edge);                       // near the rim: bend the path back inward
+      if (clearance(p.x, p.z, claims) < this.room + ROOM_GAP) continue;
+      const path = tracePath(this, [p], true);
+      if (!pathClear(this, path, loose)) continue;
+      this.follow([p], path, RETURN_TIME);
+      this.gentle = true;                                                          // any turning happens gradually during the walk
+      return;
+    }
+    this.setState('idle', FADE, RETURN_TIME); this.rearm();                        // boxed in: dance here again
   }
   update(dt) {
     this.blinker?.update(dt);
@@ -761,13 +910,21 @@ class Dancer {
         this.danceFrac = Math.max(0, el) / loop;
       }
     }
+    if (this.settling && (this.settling.t -= dt) <= 0) this.settling = null;
+    if (this.wish) {
+      const w = this.wish; w.t += dt;
+      if (w.t >= w.next) { w.next = w.t + 0.25; this.goClear(w.point, w.t > ROUTE_WAIT); }   // walking there clears the wish
+    }
     this.undoTransition();
     this.mixer.update(dt);
     this.applyTransition(dt);
     if (this.state === 'walk' && this.target) {
       const d = this.target.clone().sub(this.root.position); d.y = 0;
       const dist = d.length();
-      if (dist < ARRIVE_DIST && this.mission === 'home') {
+      while (this.path.length > 1 && this.path[1].distanceTo(this.root.position) <= this.path[0].distanceTo(this.root.position)) this.path.shift();   // floor behind her is free again
+      if (this.route.length && dist < PASS_DIST) {
+        this.target = this.route.shift();
+      } else if (dist < ARRIVE_DIST && this.mission === 'home') {
         this.target = null; this.mission = null; this.gentle = false;
         this.faceYaw = Math.atan2(-this.root.position.x, -this.root.position.z);   // back in the ring, facing the middle
         this.setState('idle');
@@ -781,14 +938,9 @@ class Dancer {
         this.danceStart = nextDanceStart(musicTime() + this.introT());          // leave room for the run-up before the synced start
         this.waitUntil = this.danceStart - this.introT() - ENTER_TIME;
       } else {
-        const want = Math.atan2(d.x, d.z);          // the model faces +Z
-        const diff = angleDiff(this.yaw, want);
-        const step = Math.sign(diff) * Math.min(Math.abs(diff), (this.gentle ? TURN_SPEED * 0.3 : TURN_SPEED) * dt);
-        this.yaw += step;
-        // walk only once mostly facing the target
-        const align = Math.max(this.gentle ? 0.6 : 0, Math.cos(angleDiff(this.yaw, want)));   // gentle walks keep moving while they turn
-        const move = Math.min(dist, WALK_SPEED * this.char.legs * dt * align * align);
-        this.root.position.addScaledVector(d.normalize(), move);
+        const w = { pos: this.root.position, yaw: this.yaw };
+        const align = stepWalk(w, this.target, this.gentle, this.char.legs, dt);
+        this.yaw = w.yaw;
         this.actions.walk.timeScale = 0.4 + 0.6 * align;
       }
     } else if (this.faceYaw !== null) {
@@ -853,7 +1005,8 @@ renderer.domElement.addEventListener('pointerup', ev => {
   if (!raycaster.ray.intersectPlane(groundPlane, p)) return;
   const r = Math.hypot(p.x, p.z);
   if (r > FLOOR_RADIUS - 0.4) p.multiplyScalar((FLOOR_RADIUS - 0.4) / r);
-  selected.mission = null; selected.walkTo(p);
+  if (cypher.on) { selected.mission = null; selected.walkTo(p); }
+  else { selected.sendTo(p); p.copy(selected.route[selected.route.length - 1] ?? selected.target ?? p); }   // the marker shows where they'll really end up
   marker.position.set(p.x, 0.01, p.z); marker.visible = true; markerAge = 0;
 });
 
@@ -885,7 +1038,7 @@ renderer.setAnimationLoop(() => {
   if (marker.visible) {
     const s = 1 + 0.15 * Math.sin(markerAge * 8);
     marker.scale.set(s, s, s);
-    if (selected.state !== 'walk') marker.visible = false;
+    if (selected.state !== 'walk' && !selected.wish) marker.visible = false;
   }
   renderer.render(scene, camera);
   fpsAcc += dt; fpsN++;
@@ -1030,7 +1183,13 @@ $('lead').addEventListener('input', e => { leadBeats = +e.target.value; refreshL
 $('fit16').addEventListener('click', () => { syncEnd = Math.round(startFrame + 16 * 30 * BEAT * speed * A.tune.beatFrames / MOCAP_BEAT_FRAMES); if (endFrameSel < syncEnd) setEnd(syncEnd); else refreshLabels(); });
 $('sSlider').addEventListener('input', e => { syncEnd = +e.target.value; refreshLabels(); });
 const setCypher = on => {
-  if (on) cypher.start(); else { cypher.on = false; cypher.current = null; for (const d of dancers) if (d.mission) d.mission = null; }
+  if (on) { for (const d of dancers) d.wish = null; cypher.start(); }
+  else {
+    cypher.on = false; cypher.current = null;
+    const going = dancers.filter(d => d.state === 'walk' && d.target).map(d => [d, d.target]);
+    for (const [d] of going) { d.mission = null; d.target = null; }       // whoever was crossing the floor finishes the walk, now around the others
+    for (const [d, to] of going) d.sendTo(to);
+  }
   $('cypherBtn').textContent = on ? '◎ Cypher: on' : '◎ Cypher: off';
 };
 $('cypherBtn').addEventListener('click', () => setCypher(!cypher.on));
