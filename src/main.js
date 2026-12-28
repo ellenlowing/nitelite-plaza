@@ -792,7 +792,7 @@ class Dancer {
       this.bones.push({ bone: o, depth, root: o.name === 'hip', q: new THREE.Quaternion(), p: new THREE.Vector3(), mq: new THREE.Quaternion(), mp: new THREE.Vector3(), ov: false });
     });
     this.tr = null;
-    this.ring = { clap: 0, groove: 0, watch: 0 }; this.look = 0;      // how much of each ring move is showing, and which way the head is turned
+    this.ring = { clap: 0, groove: 0, watch: 0 }; this.look = 0; this.lastBeat = 0;      // how much of each ring move is showing, and which way the head is turned
     this.part = Object.fromEntries(this.bones.map(b => [b.bone.name, b]));
     this.state = null;
     this.target = null;
@@ -946,6 +946,9 @@ class Dancer {
   }
   update(dt) {
     this.blinker?.update(dt);
+    const beat = ringBeat();
+    if (this.state === 'idle' && Math.abs(beat - this.lastBeat - dt / BEAT) > 0.25) this.snapshot(RING_FADE);   // the music jumped (new song, new tempo): ease over to the new count
+    this.lastBeat = beat;
     if (this.waitUntil !== null && (musicTime() >= this.waitUntil || musicTime() < this.waitUntil - 2 * BAR)) { this.waitUntil = null; this.setState('dance', FADE, ENTER_TIME); }
     if (this.state === 'scrub') this.actions.scrub.time = scrub.frame / 30;
     if (this.state === 'dance') {
