@@ -7,16 +7,19 @@ const statusEl = document.getElementById('status');
 const errEl = document.getElementById('err');
 const params = new URLSearchParams(location.search);
 const CHAR_DEFS = [   // the lobby's characters: each has its own model, mocap dance and choreography settings
-  { id: 'ellen', file: 'mii.glb', label: 'Ellen', def: { startFrame: 158, endFrame: 463, syncEnd: 463, introFrom: 8, beatFrames: 18.15 } },
+  { id: 'ellen', file: 'mii.glb', label: 'Ellen', def: { startFrame: 158, endFrame: 463, syncEnd: 463, introFrom: 8, beatFrames: 18.15 },
+    // blinking: her eye artwork measured in its 512 px texture. `open` and `shut` are the lash line's height at its ends and middle.
+    eye: { crease: 206, iris: [187, 290, 72], lash: { x: [73, 305], width: 40, open: [277, 228], shut: [296, 322] } } },
   // Jackie danced to Planet Bump (103 BPM) in the reference video: his own beat is 30*60/103 = 17.476 frames. The synced start is the
   // mocap frame (65) that lands half a beat before an eight-count "1" of that song (found by matching the video's audio to the track
   // and the video to the mocap by motion). He dances two eight-counts from there (to 345), then cools down to 402.
   // The mocap starts with his back to the camera and turns around by frame ~44, which reads as a twisted body, so the run-up starts at 44. `rev` resets older saves.
-  { id: 'jackie', file: 'jackie.glb', label: 'Jackie', def: { startFrame: 65, endFrame: 402, syncEnd: 345, introFrom: 44, beatFrames: 17.476, rev: 3 } },
+  // height: how tall he stands next to Ellen (6'1" to her 5'1"); stretchBody() adds it to the legs, torso and arms, never the head.
+  { id: 'jackie', file: 'jackie.glb', label: 'Jackie', height: 73 / 61, def: { startFrame: 65, endFrame: 402, syncEnd: 345, introFrom: 44, beatFrames: 17.476, rev: 3 } },
   // Dylan also danced to Planet Bump in his reference video (its audio starts 33.79 s into the track, and mocap frame f is video time (f - 2.25) / 30 s).
   // The synced start (82) is half a beat before the eight-count "1" at 2.94 s; two eight-counts take him to 362, then he jumps and settles.
   // travelGain: his steps cover twice the ground the shared travel setting gives, so his slides read like they do in the video.
-  { id: 'dylan', file: 'dylan.glb', label: 'Dylan', def: { startFrame: 82, endFrame: 403, syncEnd: 362, introFrom: 12, beatFrames: 17.476 }, travelGain: 2 },
+  { id: 'dylan', file: 'dylan.glb', label: 'Dylan', height: 73 / 61, def: { startFrame: 82, endFrame: 403, syncEnd: 362, introFrom: 12, beatFrames: 17.476 }, travelGain: 2 },
 ];
 const CYPHER = params.get('cypher') !== '0';      // dance cypher: dancers ring the floor and take turns in the middle (?cypher=0 for the free-roam lobby)
 const CYPHER_R = 2.8;                               // ring radius, metres
@@ -204,6 +207,138 @@ function withChar(ch, fn) {                         // run fn with another chara
 storeTune(A);          // (also picks up ?start= / ?end= for the first character)
 useChar(A);
 
+// ---------- height ----------
+// Every Mii is modelled at the same height. A character with a `height` is made taller here, on load: the legs, torso and arms get longer
+// while the head, hands, shoes, shoulders and all widths keep their size, and his clips are refitted to the longer body.
+const SHOE_TOP = 0.10, CROTCH = 0.47, CHEST = 0.70;      // T-pose heights: legs stretch between the first two, the torso between the last two
+const SHOULDER_X = 0.10, WRIST_X = 0.41;                 // T-pose distances from the middle: the arms stretch between these
+const TORSO_SHARE = 0.8, ARM_SHARE = 0.6;                // how much the torso and arms lengthen compared with the legs (1 = the same proportion)
+const HANDS_NEAR = 0.15, HANDS_FAR = 0.24;               // wrists closer than this meet where they did before; further apart, the longer arms reach out
+function headTop(root) {
+  root.updateMatrixWorld(true);
+  return new THREE.Box3().setFromObject(root.getObjectByName('EXP_head'), true).max.y;
+}
+// bend an arm (upper arm, forearm, hand) so the wrist lands on `to`, keeping the elbow's plane and the way the hand points
+function reach([upper, fore, hand], to) {
+  const at = o => o.getWorldPosition(new THREE.Vector3()), hq = hand.getWorldQuaternion(new THREE.Quaternion());
+  const turn = (b, r) => {                                // rotate a bone by a world-space rotation
+    const w = b.getWorldQuaternion(new THREE.Quaternion()).premultiply(r);
+    b.quaternion.copy(b.parent.getWorldQuaternion(new THREE.Quaternion()).invert().multiply(w)); b.updateWorldMatrix(false, true);
+  };
+  const S = at(upper), E = at(fore), H = at(hand), a = S.distanceTo(E), b = E.distanceTo(H);
+  const dist = THREE.MathUtils.clamp(S.distanceTo(to), Math.abs(a - b) + 1e-3, a + b - 1e-3);
+  const u = S.sub(E), w = H.sub(E), axis = new THREE.Vector3().crossVectors(u, w);
+  if (axis.lengthSq() > 1e-10) {
+    const bend = Math.acos(THREE.MathUtils.clamp((a * a + b * b - dist * dist) / (2 * a * b), -1, 1));
+    turn(fore, new THREE.Quaternion().setFromAxisAngle(axis.normalize(), bend - u.angleTo(w)));
+  }
+  const S1 = at(upper);
+  turn(upper, new THREE.Quaternion().setFromUnitVectors(at(hand).sub(S1).normalize(), to.clone().sub(S1).normalize()));
+  hand.quaternion.copy(fore.getWorldQuaternion(new THREE.Quaternion()).invert().multiply(hq)); hand.updateWorldMatrix(false, true);
+}
+function stretchBody(ch, addY) {
+  const root = ch.gltf.scene, before = SkeletonUtils.clone(root);
+  root.updateMatrixWorld(true);
+  const kLeg = 1 + addY / ((CROTCH - SHOE_TOP) + TORSO_SHARE * (CHEST - CROTCH));
+  const kTorso = 1 + (kLeg - 1) * TORSO_SHARE, kArm = 1 + (kLeg - 1) * ARM_SHARE;
+  const span = (v, a, b) => Math.min(Math.max(v, a), b) - a;
+  const shift = (p, out) => out.set(                      // how far a point of the T-pose moves
+    Math.sign(p.x) * span(Math.abs(p.x), SHOULDER_X, WRIST_X) * (kArm - 1),
+    span(p.y, SHOE_TOP, CROTCH) * (kLeg - 1) + span(p.y, CROTCH, CHEST) * (kTorso - 1), 0);
+  const d = new THREE.Vector3(), v = new THREE.Vector3(), n = new THREE.Vector3();
+  // 1) the skin, and the T-pose it is bound to
+  const bones = new Map(), done = new Set();              // bone -> how far its joint moves
+  root.traverse(o => {
+    if (!o.isSkinnedMesh) return;
+    const { position: P, normal: N } = o.geometry.attributes;
+    if (!done.has(P)) {
+      done.add(P);
+      for (let i = 0; i < P.count; i++) {
+        v.fromBufferAttribute(P, i); shift(v, d);
+        n.fromBufferAttribute(N, i);
+        if (Math.abs(v.x) > SHOULDER_X && Math.abs(v.x) < WRIST_X) n.x /= kArm;
+        if (v.y > SHOE_TOP && v.y < CROTCH) n.y /= kLeg; else if (v.y > CROTCH && v.y < CHEST) n.y /= kTorso;
+        n.normalize(); N.setXYZ(i, n.x, n.y, n.z);
+        v.add(d); P.setXYZ(i, v.x, v.y, v.z);
+      }
+      P.needsUpdate = N.needsUpdate = true;
+      o.geometry.computeBoundingBox(); o.geometry.computeBoundingSphere();
+    }
+    o.skeleton.bones.forEach((b, i) => {
+      const inv = o.skeleton.boneInverses[i];
+      if (done.has(inv)) return;
+      done.add(inv);
+      v.setFromMatrixPosition(inv.clone().invert()); shift(v, d);
+      if (!bones.has(b)) bones.set(b, d.clone());
+      inv.multiply(new THREE.Matrix4().makeTranslation(-d.x, -d.y, -d.z));
+    });
+  });
+  // 2) the joints. Below the hip and the chest this is the whole change; the head's children all move with it
+  const q = new THREE.Quaternion(), moved = new Map();
+  const head = root.getObjectByName('head');
+  for (const [b, off] of bones) {
+    const from = bones.get(b.parent);
+    if (!from || b.parent === head) continue;
+    b.parent.getWorldQuaternion(q).invert();
+    d.copy(off).sub(from).applyQuaternion(q);
+    if (d.length() > 1e-5) moved.set(b, d.clone());
+  }
+  const hip = root.getObjectByName('hip'); hip.position.add(bones.get(hip));
+  for (const [b, by] of moved) b.position.add(by);
+  // 3) the clips: same moves on the longer body, with the feet as high off the floor as they were
+  const A0 = new THREE.AnimationMixer(before), A1 = new THREE.AnimationMixer(root);
+  const arm = (r, s) => ['bicep', 'forearm', 'hand'].map(x => r.getObjectByName(x + s));
+  const rigs = [before, root].map(r => ({ r, hip: r.getObjectByName('hip'), feet: ['L', 'R'].map(s => r.getObjectByName('foot' + s)), chest: r.getObjectByName('spine002'), arms: ['L', 'R'].map(s => arm(r, s)) }));
+  const [was, now] = rigs, W = o => o.getWorldPosition(new THREE.Vector3());
+  const low = r => Math.min(...r.feet.map(f => W(f).y));
+  for (const clip of ch.gltf.animations) {
+    const old = clip.clone();                             // what the original body plays
+    for (const t of clip.tracks) {
+      const by = t.name.endsWith('.position') && moved.get(root.getObjectByName(t.name.slice(0, -9)));
+      if (!by) continue;
+      t.values = t.values.slice();                        // clips can share key data
+      for (let i = 0; i < t.values.length; i += 3) { t.values[i] += by.x; t.values[i + 1] += by.y; t.values[i + 2] += by.z; }
+    }
+    const nF = Math.round(clip.duration * 30) + 1, times = new Float32Array(nF);
+    const live = [now.hip, ...now.arms.flat()], tracks = live.map(b => clip.tracks.find(t => t.name === b.name + (b === now.hip ? '.position' : '.quaternion')));
+    if (tracks.some(t => !t)) continue;
+    const vals = tracks.map(t => new Float32Array(nF * t.getValueSize()));
+    const a0 = A0.clipAction(old, before), a1 = A1.clipAction(clip, root), keep = live.map(b => b.quaternion.clone());
+    a0.play(); a1.play();
+    const near = [];                                      // per frame: 1 = hands together, 0 = apart; eased so the arms never snap between the two
+    for (let f = 0; f < nF; f++) {
+      a0.time = Math.min(f / 30, clip.duration); A0.update(0); before.updateMatrixWorld(true);
+      near.push(1 - THREE.MathUtils.smoothstep(W(was.arms[0][2]).distanceTo(W(was.arms[1][2])), HANDS_NEAR, HANDS_FAR));
+    }
+    const ease = f => { let sum = 0, tot = 0; for (let k = -6; k <= 6; k++) { const w = Math.exp(-k * k / 12); sum += w * near[Math.min(Math.max(f + k, 0), nF - 1)]; tot += w; } return sum / tot; };
+    for (let f = 0; f < nF; f++) {
+      const time = times[f] = Math.min(f / 30, clip.duration);
+      a0.time = a1.time = time; A0.update(0); A1.update(0);
+      live.forEach((b, k) => keep[k].copy(b.quaternion));
+      before.updateMatrixWorld(true); root.updateMatrixWorld(true);
+      const h = was.hip.position;
+      v.set(h.x * kLeg, now.hip.position.y + low(was) - low(now), h.z * kLeg).toArray(vals[0], f * 3);   // steps grow with the legs
+      const hold = Math.max(near[f], ease(f));
+      if (hold > 1e-3) now.arms.forEach((a, k) => {
+        const to = was.chest.worldToLocal(W(was.arms[k][2]));
+        reach(a, W(a[2]).lerp(now.chest.localToWorld(to), hold));
+      });
+      now.arms.flat().forEach((b, k) => b.quaternion.toArray(vals[k + 1], f * 4));
+      live.forEach((b, k) => b.quaternion.copy(keep[k])); // the mixer skips bones whose keys don't change, so hand them back as it left them
+    }
+    a0.stop(); a1.stop(); A0.uncacheClip(old); A1.uncacheClip(clip);
+    tracks.forEach((t, k) => { t.times = times; t.values = vals[k]; });
+  }
+  ch.legs = kLeg;
+  console.info(`stretchBody: ${ch.label} +${addY.toFixed(3)} m, legs x${kLeg.toFixed(2)}, torso x${kTorso.toFixed(2)}, arms x${kArm.toFixed(2)}`);
+}
+const HEAD_TOP = headTop(CHARS[0].gltf.scene);         // Ellen sets the scale
+for (const ch of CHARS) {
+  const add = ch.height ? ch.height * HEAD_TOP - headTop(ch.gltf.scene) : 0;
+  ch.legs = 1; ch.tall = Math.max(add, 0);
+  if (add > 0.01) stretchBody(ch, add);
+}
+
 // blush: the exported texture stores cyan RGB under its transparent/soft pixels, which bleeds in as blue-white fringes when filtered.
 // Keep only its alpha shape and paint one solid blush colour (stays a normal alpha-blended sprite).
 const BLUSH_RGB = [255, 120, 100];
@@ -223,6 +358,72 @@ for (const ch of CHARS) ch.gltf.scene.traverse(o => {
     m.map = tex; m.needsUpdate = true;
   }
 });
+
+// ---------- blinking ----------
+// Eyes are flat textures, so a blink swaps in frames with the lid lower. Frame 0 is the model's own texture; the others are drawn from
+// the character's `eye` measurements: the lash line sweeps down over the iris and ends as a closed, downward curve.
+const LID_FRAMES = 6;                                             // frames after the open one; the last is fully shut
+const BLINK_CLOSE = 0.08, BLINK_HOLD = 0.04, BLINK_OPEN = 0.16;   // seconds: lids drop faster than they lift
+const BLINK_GAP = [1.8, 5.5], DOUBLE_BLINK = 0.15;                // seconds between blinks; chance of a quick second one
+const isEye = m => /^mii_eye\./.test(m.name);
+function lidTexture(map, eye, shut) {
+  const img = map.image, c = document.createElement('canvas');
+  c.width = img.width; c.height = img.height;
+  const g = c.getContext('2d'), mix = (a, b) => a + (b - a) * shut;
+  g.scale(c.width / 512, c.height / 512);
+  const { lash } = eye, [x0, x1] = lash.x, xm = (x0 + x1) / 2;
+  const yEnd = mix(lash.open[0], lash.shut[0]), yMid = mix(lash.open[1], lash.shut[1]), yCtl = 2 * yMid - yEnd;   // the curve passes through yMid
+  const [ix, iy, ir] = eye.iris;
+  g.save();                                                       // iris: only what is still below the lid
+  g.beginPath(); g.moveTo(x0, yEnd); g.quadraticCurveTo(xm, yCtl, x1, yEnd); g.lineTo(x1, 512); g.lineTo(x0, 512); g.clip();
+  g.beginPath(); g.rect(0, 0, 512, iy + ir + (lash.shut[1] - iy - ir) * shut ** 6); g.clip();   // the lower lid comes up at the end, so nothing shows when shut
+  g.beginPath(); g.arc(ix, iy, ir, 0, Math.PI * 2); g.fill();
+  g.restore();
+  g.lineWidth = lash.width;
+  g.beginPath(); g.moveTo(x0, yEnd); g.quadraticCurveTo(xm, yCtl, x1, yEnd); g.stroke();
+  const k = img.height / 512;                                     // the crease above the eye follows the lid a little
+  g.drawImage(img, 0, 0, img.width, eye.crease * k, 0, 14 * shut, 512, eye.crease);
+  const tex = new THREE.CanvasTexture(c);
+  tex.flipY = false; tex.colorSpace = map.colorSpace; tex.wrapS = map.wrapS; tex.wrapT = map.wrapT; tex.anisotropy = map.anisotropy;
+  renderer.initTexture(tex);                                      // upload now so the first blink doesn't hitch
+  return tex;
+}
+for (const ch of CHARS) {
+  if (!ch.eye) continue;
+  ch.lids = new Map();                                            // eye material name -> its frames, open to shut
+  ch.gltf.scene.traverse(o => {
+    for (const m of [].concat(o.material || [])) {
+      if (!isEye(m) || !m.map || ch.lids.has(m.name)) continue;
+      ch.lids.set(m.name, [m.map, ...Array.from({ length: LID_FRAMES }, (_, i) => lidTexture(m.map, ch.eye, (i + 1) / LID_FRAMES))]);
+    }
+  });
+}
+// one per dancer, so two dancers with the same face don't blink together
+class Blinker {
+  constructor(model, lids) {
+    this.eyes = [];
+    model.traverse(o => {
+      if (!o.isMesh || Array.isArray(o.material) || !lids.has(o.material.name)) return;
+      o.material = o.material.clone();                            // clones of a model share materials
+      this.eyes.push({ mat: o.material, frames: lids.get(o.material.name) });
+    });
+    this.frame = 0; this.t = -Math.random() * BLINK_GAP[1];       // negative: seconds until the next blink
+  }
+  update(dt) {
+    this.t += dt;
+    let shut = 0;
+    if (this.t >= BLINK_CLOSE + BLINK_HOLD + BLINK_OPEN) {
+      this.t = Math.random() < DOUBLE_BLINK ? -0.12 : -(BLINK_GAP[0] + Math.random() * (BLINK_GAP[1] - BLINK_GAP[0]));
+    } else if (this.t > 0) {
+      const down = Math.min(this.t / BLINK_CLOSE, 1), up = Math.max((this.t - BLINK_CLOSE - BLINK_HOLD) / BLINK_OPEN, 0);
+      shut = down * (1 - up * up * (3 - 2 * up));
+    }
+    const frame = Math.round(shut * LID_FRAMES);
+    if (frame === this.frame) return;
+    this.frame = frame;
+    for (const e of this.eyes) e.mat.map = e.frames[frame];
+  }
+}
 
 function prepClips() {
   const out = {};
@@ -431,6 +632,7 @@ class Dancer {
         if (transparent) mats.forEach(m => { m.depthWrite = false; });
       }
     });
+    this.blinker = char.lids ? new Blinker(this.model, char.lids) : null;
     this.mixer = new THREE.AnimationMixer(this.model);
     this.actions = {
       idle: this.mixer.clipAction(clips.idle),
@@ -458,8 +660,8 @@ class Dancer {
     this.mixer.update(0);
     for (const b of this.bones) { b.q0 = b.bone.quaternion.clone(); b.p0 = b.bone.position.clone(); b.s0 = b.bone.scale.clone(); }
     // invisible pick proxy
-    this.hit = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.55, 1.9, 8), new THREE.MeshBasicMaterial({ visible: false }));
-    this.hit.position.y = 0.95; this.hit.userData.dancer = this;
+    this.hit = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.55, 1.9 + char.tall, 8), new THREE.MeshBasicMaterial({ visible: false }));
+    this.hit.position.y = 0.95 + char.tall / 2; this.hit.userData.dancer = this;
     this.root.add(this.hit);
     scene.add(this.root);
   }
@@ -537,6 +739,7 @@ class Dancer {
     this.gentle = true;                                                            // any turning happens gradually during the walk
   }
   update(dt) {
+    this.blinker?.update(dt);
     if (this.waitUntil !== null && (musicTime() >= this.waitUntil || musicTime() < this.waitUntil - 2 * BAR)) { this.waitUntil = null; this.setState('dance', FADE, ENTER_TIME); }
     if (this.state === 'scrub') this.actions.scrub.time = scrub.frame / 30;
     if (this.state === 'dance') {
@@ -584,7 +787,7 @@ class Dancer {
         this.yaw += step;
         // walk only once mostly facing the target
         const align = Math.max(this.gentle ? 0.6 : 0, Math.cos(angleDiff(this.yaw, want)));   // gentle walks keep moving while they turn
-        const move = Math.min(dist, WALK_SPEED * dt * align * align);
+        const move = Math.min(dist, WALK_SPEED * this.char.legs * dt * align * align);
         this.root.position.addScaledVector(d.normalize(), move);
         this.actions.walk.timeScale = 0.4 + 0.6 * align;
       }
@@ -670,7 +873,7 @@ renderer.setAnimationLoop(() => {
   syncUI.tick();
   for (const d of dancers) d.update(dt);
   for (const d of dancers) {          // name tags, well above the heads so they never cover the motion
-    _tp.set(d.root.position.x, TAG_H, d.root.position.z).project(camera);
+    _tp.set(d.root.position.x, TAG_H + d.char.tall, d.root.position.z).project(camera);
     const vis = _tp.z < 1 && Math.abs(_tp.x) < 1.2;
     d.tag.style.display = vis ? 'block' : 'none';
     if (vis) d.tag.style.transform = `translate(-50%, -100%) translate(${(_tp.x * 0.5 + 0.5) * innerWidth}px, ${Math.max(70, (-_tp.y * 0.5 + 0.5) * innerHeight)}px)`;
