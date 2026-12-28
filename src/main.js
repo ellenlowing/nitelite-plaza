@@ -409,6 +409,7 @@ const angleDiff = (a, b) => Math.atan2(Math.sin(b - a), Math.cos(b - a));
 class Dancer {
   constructor({ position, char, danceClip = 'dance_1' }) {
     this.char = char;
+    this.tag = document.createElement('div'); this.tag.className = 'tag'; this.tag.textContent = char.label; document.getElementById('labels').appendChild(this.tag);
     this.home = position.clone();   // her place in the ring
     this.mission = null;             // 'perform' (heading to the middle) | 'home' (heading back to the ring)
     const clips = char.clips, clipsByName = char.clipsByName;
@@ -654,6 +655,7 @@ addEventListener('resize', () => {
 });
 
 // ---------- loop ----------
+const _tp = new THREE.Vector3(), TAG_H = 1.85;   // a Mii is ~0.95 m tall; tags float far above it
 const clock = new THREE.Clock();
 let fpsAcc = 0, fpsN = 0;
 renderer.setAnimationLoop(() => {
@@ -662,6 +664,13 @@ renderer.setAnimationLoop(() => {
   controls.update();
   syncUI.tick();
   for (const d of dancers) d.update(dt);
+  for (const d of dancers) {          // name tags, well above the heads so they never cover the motion
+    _tp.set(d.root.position.x, TAG_H, d.root.position.z).project(camera);
+    const vis = _tp.z < 1 && Math.abs(_tp.x) < 1.2;
+    d.tag.style.display = vis ? 'block' : 'none';
+    if (vis) d.tag.style.transform = `translate(-50%, -100%) translate(${(_tp.x * 0.5 + 0.5) * innerWidth}px, ${Math.max(70, (-_tp.y * 0.5 + 0.5) * innerHeight)}px)`;
+    d.tag.classList.toggle('on', cypher.current === d);
+  }
   selectRing.position.x = selected.root.position.x;
   selectRing.position.z = selected.root.position.z;
   markerAge += dt;

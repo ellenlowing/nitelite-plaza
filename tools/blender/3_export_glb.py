@@ -5,6 +5,12 @@ if bpy.context.mode!='OBJECT': bpy.ops.object.mode_set(mode='OBJECT')
 for a in list(bpy.data.actions):
     if a.name not in ("dance_1","walk","stand"): bpy.data.actions.remove(a)
     else: a.use_fake_user=True
+# The exporter resets un-keyed bones between actions, which puts the "... picker" bones (the chosen hair/head/eyes/mouth) back to the default
+# face and sinks the mouth into the chin. Keying them in every action keeps the features on this character's own head.
+pickers=[(pb,pb.location.copy()) for pb in m.pose.bones if "picker" in pb.name]
+for n in ("dance_1","walk","stand"):
+    m.animation_data.action=bpy.data.actions[n]; f=int(bpy.data.actions[n].frame_range[0]); sc.frame_set(f)
+    for pb,loc in pickers: pb.location=loc; pb.keyframe_insert("location",frame=f)
 m.animation_data.action=bpy.data.actions["dance_1"]; sc.frame_set(1)
 for o in bpy.data.objects: o.hide_render=False
 bpy.ops.object.select_all(action='DESELECT')
