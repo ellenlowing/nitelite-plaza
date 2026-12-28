@@ -19,7 +19,8 @@ const CHAR_DEFS = [   // the lobby's characters: each has its own model, mocap d
   // Dylan also danced to Planet Bump in his reference video (its audio starts 33.79 s into the track, and mocap frame f is video time (f - 2.25) / 30 s).
   // The synced start (82) is half a beat before the eight-count "1" at 2.94 s; two eight-counts take him to 362, then he jumps and settles.
   // travelGain: his steps cover twice the ground the shared travel setting gives, so his slides read like they do in the video.
-  { id: 'dylan', file: 'dylan.glb', label: 'Dylan', height: 73 / 61, def: { startFrame: 82, endFrame: 403, syncEnd: 362, introFrom: 12, beatFrames: 17.476 }, travelGain: 2 },
+  // keepLean: his forward leans are real moves (the crouch at 7 s, the fist swing at 9 s), so the lean fix leaves his torso alone.
+  { id: 'dylan', file: 'dylan.glb', label: 'Dylan', height: 73 / 61, def: { startFrame: 82, endFrame: 403, syncEnd: 362, introFrom: 12, beatFrames: 17.476 }, travelGain: 2, keepLean: true },
 ];
 const CYPHER = params.get('cypher') !== '0';      // dance cypher: dancers ring the floor and take turns in the middle (?cypher=0 for the free-roam lobby)
 const CYPHER_R = 2.8;                               // ring radius, metres
@@ -425,6 +426,72 @@ class Blinker {
   }
 }
 
+// ---------- smiling ----------
+// Mouths are flat textures too. A dancer listed here rests on a small closed smile and breaks into the model's own open grin on the big
+// moves. The frames in between are drawn from the grin, measured in the 1024 px mouth artwork; the last frame is the artwork itself.
+const SMILES = {
+  // x: the corners. corner, upper, lower: heights of the corners, the middle of the upper lip and the bottom of the lower lip, [closed, grin].
+  // teeth: height of the teeth's lower edge. grins: mocap frames [first, last]: the arm throw at 7 s, coming out of the fist swing at 9 s,
+  // and the hands-joined ending with the jump, which lasts until he leaves the middle.
+  dylan: { x: [145, 866], corner: [446, 452], upper: [524, 452], lower: [524, 628], width: [42, 44], teeth: [524, 535],
+    grins: [[217, 230], [263, 298], [355, Infinity]] },
+};
+const SMILE_FRAMES = 8;                                           // frames before the full grin; the first is the closed smile
+const GRIN_IN = 6, GRIN_OUT = 8;                                  // mocap frames to break into the grin and to relax again
+const RELAX_TIME = 0.6;                                           // seconds to relax after leaving the dance
+const isMouth = m => /^mii_mouth/.test(m.name);
+const ease = x => { const u = Math.min(Math.max(x, 0), 1); return u * u * (3 - 2 * u); };
+function smileTexture(map, mouth, open) {
+  const c = document.createElement('canvas');
+  c.width = map.image.width; c.height = map.image.height;
+  const g = c.getContext('2d');
+  g.scale(c.width / 1024, c.height / 1024);
+  const at = ([a, b]) => a + (b - a) * open, [x0, x1] = mouth.x, w = x1 - x0, y = at(mouth.corner);
+  const outline = new Path2D(), bend = to => y + (to - y) * 4 / 3;  // control height that puts the middle of the curve at `to`
+  outline.moveTo(x0, y);
+  outline.bezierCurveTo(x0 + w * 0.2, bend(at(mouth.lower)), x1 - w * 0.2, bend(at(mouth.lower)), x1, y);
+  outline.bezierCurveTo(x1 - w * 0.2, bend(at(mouth.upper)), x0 + w * 0.2, bend(at(mouth.upper)), x0, y);
+  outline.closePath();
+  g.fillStyle = g.strokeStyle = '#241f1b'; g.lineWidth = at(mouth.width); g.lineJoin = 'round';
+  g.fill(outline);
+  g.save(); g.clip(outline); g.fillStyle = '#fff'; g.fillRect(x0, 0, w, at(mouth.teeth)); g.restore();
+  g.stroke(outline);
+  const tex = new THREE.CanvasTexture(c);
+  tex.flipY = false; tex.colorSpace = map.colorSpace; tex.wrapS = map.wrapS; tex.wrapT = map.wrapT; tex.anisotropy = map.anisotropy;
+  renderer.initTexture(tex);                                      // upload now so the first grin doesn't hitch
+  return tex;
+}
+for (const ch of CHARS) {
+  const mouth = SMILES[ch.id];
+  if (!mouth) continue;
+  ch.smiles = new Map();                                          // mouth material name -> its frames, closed smile to grin
+  ch.gltf.scene.traverse(o => {
+    for (const m of [].concat(o.material || [])) {
+      if (!isMouth(m) || !m.map || ch.smiles.has(m.name)) continue;
+      ch.smiles.set(m.name, [...Array.from({ length: SMILE_FRAMES }, (_, i) => smileTexture(m.map, mouth, i / SMILE_FRAMES)), m.map]);
+    }
+  });
+}
+class Smiler {
+  constructor(model, smiles, grins) {
+    this.mouths = []; this.grins = grins;
+    model.traverse(o => {
+      if (!o.isMesh || Array.isArray(o.material) || !smiles.has(o.material.name)) return;
+      o.material = o.material.clone();                            // clones of a model share materials
+      this.mouths.push({ mat: o.material, frames: smiles.get(o.material.name) });
+    });
+    this.frame = -1; this.open = 0;                               // open: 0 = closed smile, 1 = grin
+  }
+  update(dt, mocapFrame) {                                        // mocapFrame: null when not dancing
+    if (mocapFrame === null) this.open = Math.max(0, this.open - dt / RELAX_TIME);
+    else this.open = Math.max(...this.grins.map(([a, z]) => Math.min(ease((mocapFrame - a) / GRIN_IN + 0.5), 1 - ease((mocapFrame - z + 3) / GRIN_OUT))));
+    const frame = Math.round(this.open * SMILE_FRAMES);
+    if (frame === this.frame) return;
+    this.frame = frame;
+    for (const m of this.mouths) m.mat.map = m.frames[frame];
+  }
+}
+
 function prepClips() {
   const out = {};
   // walk: trim the duplicated loop frame (frame 31 == frame 1)
@@ -546,7 +613,7 @@ function postureFix(clip) {
         let ang = 0, ax = side;
         if (d < 0 && w > 0) { fh.divideScalar(h); ax = side.crossVectors(UP, fh).normalize().clone(); ang = footFix * d * w; }
         fixBone(i, n, fi, ang, ax);
-      } else if (i.name === 'spine001') fixBone(i, n, fi, -leanFix * Math.max(lt, 0), lat);
+      } else if (i.name === 'spine001') fixBone(i, n, fi, ctx.keepLean ? 0 : -leanFix * Math.max(lt, 0), lat);
       else fixBone(i, n, fi, -leanFix * Math.max(lh - lt, 0), lat);
     });
     f.set(0, 0, 0);
@@ -633,6 +700,7 @@ class Dancer {
       }
     });
     this.blinker = char.lids ? new Blinker(this.model, char.lids) : null;
+    this.smiler = char.smiles ? new Smiler(this.model, char.smiles, SMILES[char.id].grins) : null;
     this.mixer = new THREE.AnimationMixer(this.model);
     this.actions = {
       idle: this.mixer.clipAction(clips.idle),
@@ -664,6 +732,10 @@ class Dancer {
     this.hit.position.y = 0.95 + char.tall / 2; this.hit.userData.dancer = this;
     this.root.add(this.hit);
     scene.add(this.root);
+  }
+  mocapFrame() {                              // the mocap frame on show, or null when not dancing
+    if (this.state === 'scrub') return scrub.frame;
+    return this.state === 'dance' ? this.char.tune.startFrame + (this.actions.dance.time - this.introT()) * 30 : null;
   }
   introT() { return introOf(this.char.tune); }                                  // seconds of unsynced mocap run-up before this character's synced start
   rate() { return speed * this.char.tune.beatFrames / MOCAP_BEAT_FRAMES; }      // playback rate: the song's tempo fit, scaled for this character's own mocap beat
@@ -764,6 +836,7 @@ class Dancer {
     this.undoTransition();
     this.mixer.update(dt);
     this.applyTransition(dt);
+    this.smiler?.update(dt, this.mocapFrame());
     if (this.state === 'walk' && this.target) {
       const d = this.target.clone().sub(this.root.position); d.y = 0;
       const dist = d.length();
