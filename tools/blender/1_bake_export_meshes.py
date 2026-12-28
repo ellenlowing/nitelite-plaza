@@ -140,10 +140,13 @@ for part,(mn,res) in sprite_parts.items():
         bpy.ops.object.bake(type='EMIT')
     c=np.array(imgs["c"].pixels[:],dtype=np.float32).reshape(res,res,4); a=np.array(imgs["a"].pixels[:],dtype=np.float32).reshape(res,res,4)
     fin=bpy.data.images.new(f"mii_{part}",res,res,alpha=True); fin.colorspace_settings.name='sRGB'
-    rgba=c.copy(); rgba[...,3]=a[...,0]
+    rgba=c.copy(); rgba[...,3]=a[...,0]; name=f"mii_{part}"
+    # Stubble is a "makeup" too, but the page paints every "makeup" material as pink blush. Blender renders it as plain black shading
+    # (the bake leaves cyan in it), so give it that and a name of its own.
+    if part=="makeup" and np.average(rgba[...,0],weights=rgba[...,3]+1e-9)<0.5: name="mii_stubble"; rgba[...,:3]=0
     fin.pixels.foreach_set(rgba.ravel()); fin.filepath_raw=f"{OUT}/mii_{part}.png"; fin.file_format='PNG'; fin.save(); fin.pack()
     me.uv_layers.remove(me.uv_layers["UVMap"]); me.uv_layers["BakeUV"].name="UVMap"
-    fm=bpy.data.materials.new(f"mii_{part}"); fm.use_nodes=True; nt=fm.node_tree; pr=nt.nodes["Principled BSDF"]
+    fm=bpy.data.materials.new(name); fm.use_nodes=True; nt=fm.node_tree; pr=nt.nodes["Principled BSDF"]
     ti=nt.nodes.new("ShaderNodeTexImage"); ti.image=fin
     nt.links.new(ti.outputs["Color"],pr.inputs["Base Color"]); nt.links.new(ti.outputs["Alpha"],pr.inputs["Alpha"]); pr.inputs["Roughness"].default_value=0.8
     try: fm.blend_method='BLEND'
