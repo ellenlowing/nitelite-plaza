@@ -1,4 +1,5 @@
 import * as THREE from 'three/webgpu';
+import { mix, normalGeometry, positionGeometry, smoothstep, step, texture, uniform, vec2 } from 'three/tsl';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
@@ -7,7 +8,9 @@ const statusEl = document.getElementById('status');
 const errEl = document.getElementById('err');
 const params = new URLSearchParams(location.search);
 const CHAR_DEFS = [   // the lobby's characters: each has its own model, mocap dance and choreography settings
-  { id: 'ellen', file: 'mii.glb', label: 'Ellen', def: { startFrame: 158, endFrame: 463, syncEnd: 463, introFrom: 8, beatFrames: 18.15 } },
+  { id: 'ellen', file: 'mii.glb', label: 'Ellen', def: { startFrame: 158, endFrame: 463, syncEnd: 463, introFrom: 8, beatFrames: 18.15 },
+    // her own tee: brown, short sleeves, print on the chest (traced from her reference video)
+    tee: { color: 0x7a4a42, print: 'ellen-tee.png' } },
   // Jackie danced to Planet Bump (103 BPM) in the reference video: his own beat is 30*60/103 = 17.476 frames. The synced start is the
   // mocap frame (65) that lands half a beat before an eight-count "1" of that song (found by matching the video's audio to the track
   // and the video to the mocap by motion). He dances two eight-counts from there (to 345), then cools down to 402.
@@ -359,6 +362,28 @@ for (const ch of CHARS) ch.gltf.scene.traverse(o => {
 });
 
 // ---------- blinking ----------
+// ---------- printed tees ----------
+// The body is one mesh whose shirt covers the arms and hands too, and its texture layout mirrors left and right, so a print can't use it.
+// A character with a `tee` is coloured by where each point sits in the T-pose instead: skin past the sleeve hems, and the print laid flat on
+// the front of the chest. It moves with the skin. The print is small on purpose, so it looks soft like an old game texture.
+const TEE = { sleeve: 0.2, soft: 0.004, printY: 0.63, printW: 0.2 };      // T-pose metres: hem distance from the middle, edge softness, print centre and width
+for (const ch of CHARS) {
+  if (!ch.tee) continue;
+  const map = await new THREE.TextureLoader().loadAsync('./assets/' + ch.tee.print);
+  map.colorSpace = THREE.SRGBColorSpace; map.anisotropy = 4;
+  let skin = null; ch.gltf.scene.traverse(o => { if (o.material?.name === 'mii_skin') skin = o.material.color; });
+  ch.gltf.scene.traverse(o => {
+    if (o.material?.name !== 'mii_shirt') return;
+    const m = new THREE.MeshStandardNodeMaterial({ name: 'mii_shirt', roughness: o.material.roughness, metalness: 0, side: o.material.side });
+    const p = positionGeometry, h = TEE.printW * map.image.height / map.image.width;
+    const uv = vec2(p.x.div(TEE.printW).add(0.5), p.y.sub(TEE.printY).div(h).add(0.5));
+    const ink = texture(map, uv.clamp(0, 1));                         // the picture's border is empty, so clamping leaves the rest of the shirt plain
+    const cloth = mix(uniform(new THREE.Color(ch.tee.color)), ink.rgb, ink.a.mul(step(0, normalGeometry.z)));
+    m.colorNode = mix(cloth, uniform(skin), smoothstep(TEE.sleeve - TEE.soft, TEE.sleeve + TEE.soft, p.x.abs()));
+    o.material = m;
+  });
+}
+
 // Eyes are flat textures, so a blink swaps in frames with the lid lower. Frame 0 is the model's own texture; the others are drawn from
 // the measurements below: the lash line sweeps down over the eyeball and ends as a closed, downward curve.
 // Measured in each character's 512 px eye artwork, so re-measure when their eyes change. Lines are curves [x0, y0, bend x, bend y, x1, y1].
