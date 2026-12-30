@@ -39,6 +39,7 @@ const CHAR_DEFS = [   // the lobby's characters: each has its own model, mocap d
   { id: 'killab', file: 'killab.glb', label: 'Killab', height: 61.8 / 61, def: { startFrame: 141, endFrame: 430, syncEnd: 430, introFrom: 2, beatFrames: 17.664, rev: 2 }, introSync: true, keepLean: 'all',
     // his outfit from Ellen's reference photos: purple baseball cap worn backwards, white tank top, loose grey sweats over black shoes
     cap: { color: 0x5c34a8 },
+    muscle: 1,       // a slightly bigger build: 0 is the plain Mii body
     tee: { color: 0xf0efea, tank: true },
     pants: { color: 0x6b737d, shape: 'sweats', shoes: { color: 0x131316 } } },
   // Ro danced to Planet Bump too (his video's audio starts 33.457 s into the track, and mocap frame f is video time (f - 3) / 30 s).
@@ -446,6 +447,23 @@ for (const ch of CHARS) {
   });
 }
 
+// ---------- arms in the idle and the walk ----------
+// hang the arms a little wider in the idle and the walk; the dances keep every arm where the mocap has it
+function hangWider(ch, degrees) {
+  const root = ch.gltf.scene, q = new THREE.Quaternion(), forward = new THREE.Vector3(0, 0, 1);
+  root.updateMatrixWorld(true);
+  for (const [s, dir] of [['L', 1], ['R', -1]]) {
+    const parent = root.getObjectByName('bicep' + s).parent.getWorldQuaternion(new THREE.Quaternion());
+    const out = parent.clone().invert().multiply(new THREE.Quaternion().setFromAxisAngle(forward, dir * THREE.MathUtils.degToRad(degrees))).multiply(parent);
+    for (const clip of ch.gltf.animations) {
+      const t = !ch.danceNames.includes(clip.name) && clip.tracks.find(x => x.name === `bicep${s}.quaternion`);
+      if (!t) continue;
+      t.values = t.values.slice();
+      for (let i = 0; i < t.values.length; i += 4) q.fromArray(t.values, i).premultiply(out).toArray(t.values, i);
+    }
+  }
+}
+
 // ---------- tank tops ----------
 // A `tank` tee is painted on the body like the printed one: cloth inside the armholes and below the scooped neck, skin everywhere else.
 const TANK = { armpit: 0.69, strapY: 0.765, side: 0.13, strap: 0.070, neck: 0.040, front: 0.752, back: 0.790, rise: 0.085, trim: 0.007 };   // T-pose metres
@@ -465,6 +483,38 @@ for (const ch of CHARS) {
     o.material = m;
   });
 }
+
+// ---------- muscles ----------
+// `muscle` fills out the shoulders, upper arms, forearms and chest of the T-pose. The waist, hands and legs stay as they are.
+const MUSCLE = { arm: [[0.150, 0.035, 0.26], [0.225, 0.045, 0.38], [0.335, 0.045, 0.17]],      // distance from the middle, spread, how much thicker
+  chest: { y: 0.735, spread: 0.065, wide: 0.13 }, pec: { x: 0.052, y: 0.738, rx: 0.056, ry: 0.044, out: 0.011 }, armsOut: 7 };
+function addMuscle(ch) {
+  let shirt = null; ch.gltf.scene.traverse(o => { if (o.isSkinnedMesh && o.material.name === 'mii_shirt') shirt = o; });
+  if (!shirt) return;
+  const g = shirt.geometry, P = g.attributes.position, N = g.attributes.normal, { smoothstep } = THREE.MathUtils, bump = (v, at, w) => Math.exp(-(((v - at) / w) ** 2));
+  const box = new THREE.Box3(), v = new THREE.Vector3();
+  for (let i = 0; i < P.count; i++) { v.fromBufferAttribute(P, i); v.x = Math.abs(v.x); if (v.x > 0.3 && v.x < 0.4) box.expandByPoint(v); }   // plain forearm: the middle of the arm
+  const mid = box.getCenter(new THREE.Vector3()), M = MUSCLE, key = i => [P.getX(i), P.getY(i), P.getZ(i)].map(n => Math.round(n * 1e4)).join();
+  const keys = Array.from({ length: P.count }, (_, i) => key(i));                              // points split along texture seams share a place, and must share a normal
+  for (let i = 0; i < P.count; i++) {
+    v.fromBufferAttribute(P, i);
+    const x = Math.abs(v.x), arm = smoothstep(x, 0.115, 0.150), k = 1 + ch.muscle * arm * M.arm.reduce((a, [at, w, by]) => a + by * bump(x, at, w), 0);
+    const chest = ch.muscle * (1 - arm) * bump(v.y, M.chest.y, M.chest.spread);
+    const pec = v.z > 0 ? ch.muscle * (1 - arm) * M.pec.out * bump(x, M.pec.x, M.pec.rx) * bump(v.y, M.pec.y, M.pec.ry) : 0;
+    P.setXYZ(i, v.x * (1 + M.chest.wide * chest), mid.y + (v.y - mid.y) * k, mid.z + (v.z - mid.z) * k + pec);
+  }
+  P.needsUpdate = true;
+  const sum = new Map(), a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3(), at = j => (g.index ? g.index.getX(j) : j);
+  for (let t = 0, n = g.index ? g.index.count : P.count; t < n; t += 3) {
+    const f = [at(t), at(t + 1), at(t + 2)];
+    a.fromBufferAttribute(P, f[0]); b.fromBufferAttribute(P, f[1]).sub(a); c.fromBufferAttribute(P, f[2]).sub(a); b.cross(c);
+    for (const i of f) { if (!sum.has(keys[i])) sum.set(keys[i], new THREE.Vector3()); sum.get(keys[i]).add(b); }
+  }
+  for (let i = 0; i < P.count; i++) { const n = sum.get(keys[i]); if (n && n.lengthSq() > 0 && P.getY(i) > 0.52) { a.copy(n).normalize(); N.setXYZ(i, a.x, a.y, a.z); } }   // the hem keeps its own, to match the pants
+  N.needsUpdate = true;
+  hangWider(ch, M.armsOut * ch.muscle);                                                       // so the arms clear the wider chest
+}
+for (const ch of CHARS) if (ch.muscle) addMuscle(ch);
 
 // ---------- baseball caps ----------
 // A `cap` is worn backwards: the brim points behind him and the strap's opening sits on the forehead. It is built on the Mii's own head in the T-pose,
@@ -690,19 +740,7 @@ function addLooseTee(ch) {
   if (ch.tee.wristband) under.colorNode = mix(under.colorNode, uniform(new THREE.Color(ch.tee.wristband)), step(LOOSE.band[0], px.negate()).mul(step(px.negate(), LOOSE.band[1])));   // his right is -x
   shirt.material = under;
   shirt.parent.add(tee); tee.bind(shirt.skeleton, shirt.bindMatrix);
-  // hang the arms a little wider in the idle and the walk; the dances keep every arm where the mocap has it
-  const root = ch.gltf.scene, q = new THREE.Quaternion(), forward = new THREE.Vector3(0, 0, 1);
-  root.updateMatrixWorld(true);
-  for (const [s, dir] of [['L', 1], ['R', -1]]) {
-    const parent = root.getObjectByName('bicep' + s).parent.getWorldQuaternion(new THREE.Quaternion());
-    const out = parent.clone().invert().multiply(new THREE.Quaternion().setFromAxisAngle(forward, dir * THREE.MathUtils.degToRad(LOOSE.armsOut))).multiply(parent);
-    for (const clip of ch.gltf.animations) {
-      const t = !ch.danceNames.includes(clip.name) && clip.tracks.find(x => x.name === `bicep${s}.quaternion`);
-      if (!t) continue;
-      t.values = t.values.slice();
-      for (let i = 0; i < t.values.length; i += 4) q.fromArray(t.values, i).premultiply(out).toArray(t.values, i);
-    }
-  }
+  hangWider(ch, LOOSE.armsOut);
 }
 for (const ch of CHARS) if (ch.tee?.loose) addLooseTee(ch);
 
