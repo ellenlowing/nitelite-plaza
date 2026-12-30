@@ -12,7 +12,7 @@ const CHAR_DEFS = [   // the lobby's characters: each has its own model, mocap d
     // her own tee: brown, short sleeves, print on the chest (traced from her reference video)
     wrists: 25,      // her mocap holds both wrists bent about 45 degrees the whole time; straightenWrists() takes that out
     tee: { color: 0x7a4a42, print: 'ellen-tee.png' },
-    pants: { color: 0x3d3838 } },      // wide, floor-length charcoal pants
+    pants: { color: 0x3d3838 } },      // wide charcoal pants, gathered at the ankle
   // Jackie danced to Planet Bump (103 BPM) in the reference video: his own beat is 30*60/103 = 17.476 frames. The synced start is the
   // mocap frame (65) that lands half a beat before an eight-count "1" of that song (found by matching the video's audio to the track
   // and the video to the mocap by motion). He dances two eight-counts from there (to 345), then cools down to 402.
@@ -411,40 +411,40 @@ for (const ch of CHARS) {
 
 // ---------- baggy pants ----------
 // The Mii's own pants are skin-tight and one piece with the shoes. A character with `pants` gets a loose leg over each of them: an open tube
-// from the waist nearly to the floor, moved by the same bones as the leg inside it (no cloth simulation).
+// from the waist, full around the knee and gathered in at the ankle, moved by the same bones as the leg inside it (no cloth simulation).
 const BAGGY = [    // T-pose metres, left leg: height, middle x, middle z, half width, half depth, fold depth
   [0.492, 0.046, 0.001, 0.090, 0.102, 0],
   [0.450, 0.052, 0.001, 0.098, 0.107, 0.001],
-  [0.360, 0.070, 0.003, 0.101, 0.106, 0.003],
-  [0.220, 0.082, 0.007, 0.106, 0.110, 0.005],
-  [0.030, 0.088, -0.010, 0.114, 0.118, 0.008],
+  [0.360, 0.070, 0.003, 0.102, 0.108, 0.003],
+  [0.250, 0.083, 0.006, 0.110, 0.116, 0.004],
+  [0.160, 0.083, 0.000, 0.092, 0.104, 0.003],
+  [0.095, 0.079, -0.022, 0.062, 0.088, 0.001],
 ];
 const PANT_ROWS = 28, PANT_SIDES = 48;
 function addBaggyPants(ch) {
   let legs = null; ch.gltf.scene.traverse(o => { if (o.isSkinnedMesh && o.material.name === 'mii_pants') legs = o; });
   if (!legs) return;
-  const { position: P, skinIndex: J, skinWeight: W } = legs.geometry.attributes, bones = legs.skeleton.bones;
-  const boneAt = name => bones.findIndex(b => b.name === name);
+  const { position: P, skinIndex: J, skinWeight: W } = legs.geometry.attributes;
+  const shape = new THREE.CubicInterpolant(BAGGY.map(b => -b[0]), BAGGY.flatMap(b => b.slice(1)), 5, new Float32Array(5));
   const pos = [], joints = [], weights = [], index = [];
   const v = new THREE.Vector3();
   for (const side of [1, -1]) {
-    const foot = boneAt(side > 0 ? 'footL' : 'footR'), calf = boneAt(side > 0 ? 'calfL' : 'calfR'), base = pos.length / 3;
+    const base = pos.length / 3;
     const inner = [];                                               // this leg's own skin, to copy the bone weights from
-    for (let i = 0; i < P.count; i++) { v.fromBufferAttribute(P, i); if (v.x * side >= -1e-4 && v.y > 0.1) inner.push([v.x * side, v.y, v.z, i]); }
+    for (let i = 0; i < P.count; i++) { v.fromBufferAttribute(P, i); if (v.x * side >= -1e-4 && v.y > 0.085) inner.push([v.x * side, v.y, v.z, i]); }
     let skin = [];                                                  // per point: bone -> weight
     for (let r = 0; r <= PANT_ROWS; r++) {
       const y = THREE.MathUtils.lerp(BAGGY[0][0], BAGGY[BAGGY.length - 1][0], r / PANT_ROWS);
-      const k = Math.max(BAGGY.findIndex(b => b[0] <= y + 1e-6), 1), a = BAGGY[k - 1], b = BAGGY[k], u = THREE.MathUtils.smoothstep((a[0] - y) / (a[0] - b[0]), 0, 1);
-      const [, cx, cz, rx, rz, fold] = a.map((x, i) => x + (b[i] - x) * u);
+      const [cx, cz, rx, rz, fold] = shape.evaluate(-y);
       for (let c = 0; c < PANT_SIDES; c++) {
         const t = c / PANT_SIDES * Math.PI * 2, f = 1 + fold / rx * (Math.cos(t * 7 + 0.6) + 0.5 * Math.cos(t * 11 + 2));
         const x = cx + rx * f * Math.cos(t), z = cz + rz * f * Math.sin(t);
         pos.push(x * side, y, z);
-        const nx = Math.max(cx + (x - cx) * 0.6, 0), nz = cz + (z - cz) * 0.6, ny = Math.max(y, 0.13);
+        const nx = Math.max(cx + (x - cx) * 0.6, 0), nz = cz + (z - cz) * 0.6;
         let best = 0, near = Infinity;
-        for (const q of inner) { const d = (q[0] - nx) ** 2 + 4 * (q[1] - ny) ** 2 + (q[2] - nz) ** 2; if (d < near) { near = d; best = q[3]; } }
+        for (const q of inner) { const d = (q[0] - nx) ** 2 + 4 * (q[1] - y) ** 2 + (q[2] - nz) ** 2; if (d < near) { near = d; best = q[3]; } }
         const w = new Map();
-        for (let i = 0; i < 4; i++) { let j = J.getComponent(best, i); const g = W.getComponent(best, i); if (j === foot) j = calf; if (g > 0) w.set(j, (w.get(j) ?? 0) + g); }
+        for (let i = 0; i < 4; i++) { const j = J.getComponent(best, i), g = W.getComponent(best, i); if (g > 0) w.set(j, (w.get(j) ?? 0) + g); }
         skin.push(w);
       }
     }
