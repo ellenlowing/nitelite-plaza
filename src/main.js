@@ -40,7 +40,7 @@ const CHAR_DEFS = [   // the lobby's characters: each has its own model, mocap d
 ].filter(c => !c.hidden);
 const CYPHER = params.get('cypher') !== '0';      // dance cypher: dancers ring the floor and take turns in the middle (?cypher=0 for the free-roam lobby)
 const CYPHER_R = 2.8;                               // ring radius, metres
-const DANCER_COUNT = Math.min(Math.max(parseInt(params.get('n') || String(CYPHER ? 6 : CHAR_DEFS.length), 10) || 1, 1), 40);
+const DANCER_COUNT = Math.min(Math.max(parseInt(params.get('n') || String(CHAR_DEFS.length), 10) || 1, 1), 40);   // one of each character; ?n=6 brings doubles back
 
 // ---------- tunables ----------
 const WALK_SPEED = 0.75;      // m/s, matched to the walk cycle's stride
