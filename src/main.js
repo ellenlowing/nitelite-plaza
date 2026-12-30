@@ -1,4 +1,5 @@
 import * as THREE from 'three/webgpu';
+import { mix, normalGeometry, positionGeometry, smoothstep, step, texture, uniform, vec2 } from 'three/tsl';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
@@ -7,7 +8,13 @@ const statusEl = document.getElementById('status');
 const errEl = document.getElementById('err');
 const params = new URLSearchParams(location.search);
 const CHAR_DEFS = [   // the lobby's characters: each has its own model, mocap dance and choreography settings
-  { id: 'ellen', file: 'mii.glb', label: 'Ellen', def: { startFrame: 158, endFrame: 463, syncEnd: 463, introFrom: 8, beatFrames: 18.15 } },
+  { id: 'ellen', file: 'mii.glb', label: 'Ellen', def: { startFrame: 158, endFrame: 463, syncEnd: 463, introFrom: 8, beatFrames: 18.15 },
+    // her own tee: brown, short sleeves, print on the chest (traced from her reference video)
+    wrists: 25,      // her mocap holds both wrists bent about 45 degrees the whole time; straightenWrists() takes that out
+    slimArms: 0.8,   // forearms this much thinner, to match her upper arms
+    clearArms: true, // her arms brush through her body in the run-up, waiting and walking; clearArms() moves them just outside it
+    tee: { color: 0x7a4a42, print: 'ellen-tee.png' },
+    pants: { color: 0x3d3838 } },      // wide charcoal pants, gathered at the ankle
   // Jackie danced to Planet Bump (103 BPM) in the reference video: his own beat is 30*60/103 = 17.476 frames. The synced start is the
   // mocap frame (65) that lands half a beat before an eight-count "1" of that song (found by matching the video's audio to the track
   // and the video to the mocap by motion). He dances two eight-counts from there (to 345), then cools down to 402.
@@ -338,6 +345,50 @@ for (const ch of CHARS) {
   if (add > 0.01) stretchBody(ch, add);
 }
 
+// ---------- slimmer arms ----------
+// A Mii's upper arm thins out as it hangs down from the T-pose while the forearm keeps its full width, so a bare arm steps out at the elbow.
+// `slimArms` thins the arm from above the elbow to the wrist; the shoulder and the fist keep their size.
+function slimArms(ch) {
+  let shirt = null; ch.gltf.scene.traverse(o => { if (o.isSkinnedMesh && o.material.name === 'mii_shirt') shirt = o; });
+  if (!shirt) return;
+  const P = shirt.geometry.attributes.position, { smoothstep } = THREE.MathUtils, box = [Infinity, -Infinity, Infinity, -Infinity];
+  for (let i = 0; i < P.count; i++) {                      // the middle of the arm, from a stretch of plain forearm
+    const x = Math.abs(P.getX(i)), y = P.getY(i), z = P.getZ(i);
+    if (x > 0.3 && x < 0.4) { box[0] = Math.min(box[0], y); box[1] = Math.max(box[1], y); box[2] = Math.min(box[2], z); box[3] = Math.max(box[3], z); }
+  }
+  const cy = (box[0] + box[1]) / 2, cz = (box[2] + box[3]) / 2;
+  for (let i = 0; i < P.count; i++) {
+    const x = Math.abs(P.getX(i)), k = 1 - (1 - ch.slimArms) * smoothstep(x, 0.18, 0.28) * (1 - smoothstep(x, 0.415, 0.45));
+    if (k < 1) P.setXYZ(i, P.getX(i), cy + (P.getY(i) - cy) * k, cz + (P.getZ(i) - cz) * k);
+  }
+  P.needsUpdate = true;
+}
+for (const ch of CHARS) if (ch.slimArms) slimArms(ch);
+
+// ---------- wrists ----------
+// Mocap can read the hands at a constant angle to the forearms, which looks like a twisted wrist on a Mii's round fists. For a character
+// with `wrists`, take that constant angle out of the dance and ease every bend to stay under that many degrees, keeping the flicks.
+function straightenWrists(ch) {
+  const most = THREE.MathUtils.degToRad(ch.wrists), ALONG = new THREE.Vector3(0, 1, 0);      // a hand points along its bone's own Y
+  const q = new THREE.Quaternion(), r = new THREE.Quaternion(), d = new THREE.Vector3(), to = new THREE.Vector3(), axis = new THREE.Vector3();
+  for (const name of ch.danceNames) for (const s of ['L', 'R']) {
+    const t = ch.clipsByName[name].tracks.find(x => x.name === `hand${s}.quaternion`);
+    if (!t) continue;
+    const mean = new THREE.Vector3(), v = t.values = t.values.slice();
+    t.times.forEach((time, i) => { if (time * 30 >= ch.def.introFrom) mean.add(d.copy(ALONG).applyQuaternion(q.fromArray(v, i * 4))); });
+    const level = new THREE.Quaternion().setFromUnitVectors(mean.normalize(), ALONG);
+    for (let i = 0; i < v.length; i += 4) {
+      d.copy(ALONG).applyQuaternion(q.fromArray(v, i));
+      to.copy(d).applyQuaternion(level);
+      const bend = to.angleTo(ALONG);
+      axis.crossVectors(ALONG, to).normalize();
+      if (bend > 1e-4) to.copy(ALONG).applyAxisAngle(axis, most * Math.tanh(bend / most));
+      r.setFromUnitVectors(d, to).multiply(q).toArray(v, i);
+    }
+  }
+}
+for (const ch of CHARS) if (ch.wrists) straightenWrists(ch);
+
 // blush: the exported texture stores cyan RGB under its transparent/soft pixels, which bleeds in as blue-white fringes when filtered.
 // Keep only its alpha shape and paint one solid blush colour (stays a normal alpha-blended sprite).
 const BLUSH_RGB = [255, 120, 100];
@@ -357,6 +408,98 @@ for (const ch of CHARS) ch.gltf.scene.traverse(o => {
     m.map = tex; m.needsUpdate = true;
   }
 });
+
+// ---------- printed tees ----------
+// The body is one mesh whose shirt covers the arms and hands too, and its texture layout mirrors left and right, so a print can't use it.
+// A character with a `tee` is coloured by where each point sits in the T-pose instead: skin past the sleeve hems, and the print laid flat on
+// the front of the chest. It moves with the skin. The print is small on purpose, so it looks soft like an old game texture.
+const TEE = { sleeve: 0.2, soft: 0.004, printY: 0.714, printW: 0.18 };      // T-pose metres: hem distance from the middle, edge softness, print centre and width
+for (const ch of CHARS) {
+  if (!ch.tee) continue;
+  const map = await new THREE.TextureLoader().loadAsync('./assets/' + ch.tee.print);
+  map.colorSpace = THREE.SRGBColorSpace; map.anisotropy = 4;
+  let skin = null; ch.gltf.scene.traverse(o => { if (o.material?.name === 'mii_skin') skin = o.material.color; });
+  ch.gltf.scene.traverse(o => {
+    if (o.material?.name !== 'mii_shirt') return;
+    const m = new THREE.MeshStandardNodeMaterial({ name: 'mii_shirt', roughness: o.material.roughness, metalness: 0, side: o.material.side });
+    const p = positionGeometry, h = TEE.printW * map.image.height / map.image.width;
+    const uv = vec2(p.x.div(TEE.printW).add(0.5), p.y.sub(TEE.printY).div(h).add(0.5));
+    const ink = texture(map, uv.clamp(0, 1));                         // the picture's border is empty, so clamping leaves the rest of the shirt plain
+    const cloth = mix(uniform(new THREE.Color(ch.tee.color)), ink.rgb, ink.a.mul(step(0, normalGeometry.z)));
+    m.colorNode = mix(cloth, uniform(skin), smoothstep(TEE.sleeve - TEE.soft, TEE.sleeve + TEE.soft, p.x.abs()));
+    o.material = m;
+  });
+}
+
+// ---------- baggy pants ----------
+// The Mii's own pants are skin-tight and one piece with the shoes. A character with `pants` gets a loose leg over each of them: an open tube
+// from the waist, full around the knee and gathered in at the ankle, moved by the same bones as the leg inside it (no cloth simulation).
+const BAGGY = [    // T-pose metres, left leg: height, middle x, middle z, half width, half depth, fold depth
+  [0.492, 0.046, 0.001, 0.090, 0.102, 0],
+  [0.450, 0.052, 0.001, 0.098, 0.107, 0.001],
+  [0.360, 0.070, 0.003, 0.102, 0.108, 0.003],
+  [0.250, 0.083, 0.006, 0.110, 0.116, 0.004],
+  [0.160, 0.083, 0.000, 0.092, 0.104, 0.003],
+  [0.095, 0.079, -0.022, 0.062, 0.088, 0.001],
+];
+const PANT_ROWS = 28, PANT_SIDES = 48;
+function addBaggyPants(ch) {
+  let legs = null; ch.gltf.scene.traverse(o => { if (o.isSkinnedMesh && o.material.name === 'mii_pants') legs = o; });
+  if (!legs) return;
+  const { position: P, skinIndex: J, skinWeight: W } = legs.geometry.attributes;
+  const shape = new THREE.CubicInterpolant(BAGGY.map(b => -b[0]), BAGGY.flatMap(b => b.slice(1)), 5, new Float32Array(5));
+  const pos = [], joints = [], weights = [], index = [];
+  const v = new THREE.Vector3();
+  for (const side of [1, -1]) {
+    const base = pos.length / 3;
+    const inner = [];                                               // this leg's own skin, to copy the bone weights from
+    for (let i = 0; i < P.count; i++) { v.fromBufferAttribute(P, i); if (v.x * side >= -1e-4 && v.y > 0.085) inner.push([v.x * side, v.y, v.z, i]); }
+    let skin = [];                                                  // per point: bone -> weight
+    for (let r = 0; r <= PANT_ROWS; r++) {
+      const y = THREE.MathUtils.lerp(BAGGY[0][0], BAGGY[BAGGY.length - 1][0], r / PANT_ROWS);
+      const [cx, cz, rx, rz, fold] = shape.evaluate(-y);
+      for (let c = 0; c < PANT_SIDES; c++) {
+        const t = c / PANT_SIDES * Math.PI * 2, f = 1 + fold / rx * (Math.cos(t * 7 + 0.6) + 0.5 * Math.cos(t * 11 + 2));
+        const x = cx + rx * f * Math.cos(t), z = cz + rz * f * Math.sin(t);
+        pos.push(x * side, y, z);
+        const nx = Math.max(cx + (x - cx) * 0.6, 0), nz = cz + (z - cz) * 0.6;
+        let best = 0, near = Infinity;
+        for (const q of inner) { const d = (q[0] - nx) ** 2 + 4 * (q[1] - y) ** 2 + (q[2] - nz) ** 2; if (d < near) { near = d; best = q[3]; } }
+        const w = new Map();
+        for (let i = 0; i < 4; i++) { const j = J.getComponent(best, i), g = W.getComponent(best, i); if (g > 0) w.set(j, (w.get(j) ?? 0) + g); }
+        skin.push(w);
+      }
+    }
+    for (let pass = 0; pass < 4; pass++) skin = skin.map((_, i) => {        // soften the copied weights so the cloth bends in a curve
+      const r = Math.floor(i / PANT_SIDES), c = i % PANT_SIDES, w = new Map(), at = (rr, cc) => skin[Math.min(Math.max(rr, 0), PANT_ROWS) * PANT_SIDES + (cc + PANT_SIDES) % PANT_SIDES];
+      for (const n of [at(r, c), at(r - 1, c), at(r + 1, c), at(r, c - 1), at(r, c + 1)]) for (const [j, g] of n) w.set(j, (w.get(j) ?? 0) + g / 5);
+      return w;
+    });
+    for (const w of skin) {
+      const top = [...w].sort((a, b) => b[1] - a[1]).slice(0, 4), sum = top.reduce((a, x) => a + x[1], 0);
+      while (top.length < 4) top.push([0, 0]);
+      for (const [j, g] of top) { joints.push(j); weights.push(g / sum); }
+    }
+    for (let r = 0; r < PANT_ROWS; r++) for (let c = 0; c < PANT_SIDES; c++) {
+      const a = base + r * PANT_SIDES + c, b = base + r * PANT_SIDES + (c + 1) % PANT_SIDES, d = a + PANT_SIDES, e = b + PANT_SIDES;
+      if (side > 0) index.push(a, b, d, b, e, d); else index.push(a, d, b, b, d, e);
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(joints, 4));
+  g.setAttribute('skinWeight', new THREE.Float32BufferAttribute(weights, 4));
+  g.setIndex(index); g.computeVertexNormals();
+  const cloth = new THREE.SkinnedMesh(g, new THREE.MeshStandardMaterial({ name: 'mii_baggy_pants', color: ch.pants.color, roughness: 0.9, side: THREE.DoubleSide }));
+  cloth.name = 'baggy_pants';
+  cloth.position.copy(legs.position); cloth.quaternion.copy(legs.quaternion); cloth.scale.copy(legs.scale);
+  // the tight pants underneath take the cloth's colour, so they never show through at the waist; the shoes keep theirs
+  const under = new THREE.MeshStandardNodeMaterial({ name: 'mii_pants', roughness: 0.9, metalness: 0, side: legs.material.side });
+  under.colorNode = mix(uniform(legs.material.color), uniform(cloth.material.color), step(SHOE_TOP, positionGeometry.y));
+  legs.material = under;
+  legs.parent.add(cloth); cloth.bind(legs.skeleton, legs.bindMatrix);
+}
+for (const ch of CHARS) if (ch.pants) addBaggyPants(ch);
 
 // ---------- blinking ----------
 // Eyes are flat textures, so a blink swaps in frames with the lid lower. Frame 0 is the model's own texture; the others are drawn from
@@ -527,6 +670,7 @@ function prepClips() {
     for (let i = 0; i < t.values.length; i += 4) { q.fromArray(t.values, i).slerp(q0, WALK_ELBOW_RELAX).toArray(t.values, i); }
   }
   out.idle = clipsByName.stand;
+  if (ctx.clearArms) { out.idle = out.idle.clone(); clearArms(out.idle); clearArms(out.walk); }
   ctx.still = Math.max(roomFor(out.walk), roomFor(out.idle));
   // dances: trim the lead-in, loop it cleanly, pull the root back so dancers stay near where they stopped
   for (const name of danceNames) out[name] = buildDance(name);
@@ -568,9 +712,103 @@ function buildDance(name) {
       }
     }
     postureFix(clip);
+    if (ctx.clearArms) clearArms(clip, startFrame - clipStart);
     groundClamp(clip);
     (ctx.rooms ??= {})[name] = roomFor(clip);
     return clip;
+}
+// A Mii's body is rounder than the dancer's, so mocap arms held close to it cut through. For the first `frames` frames of a clip
+// (or all of a looping one), swing // each arm from the shoulder until it lies on the body's
+// surface and no further, eased over time; an arm that is already clear is left alone.
+const ARM_R = 0.041, FIST_R = 0.056, FIST_AT = 0.05, HIP_ROOM = 0.018;     // forearm and fist sizes, wrist to the middle of the fist, extra room for the pants
+const CLEAR_EASE = 8;                                                     // frames the fix fades out over once the dance has started
+function clearArms(clip, frames = Infinity) {
+  const loops = frames === Infinity;
+  const { root, pose } = getRig(), V = () => new THREE.Vector3();
+  let shirt = null; root.traverse(o => { if (o.isSkinnedMesh && o.material.name === 'mii_shirt') shirt = o; });
+  if (!shirt || frames <= 0) return;
+  const fresh = () => pose(clipsByName.stand, 0);          // the rig caches the clip it is on, so step off it to pick up changed keys
+  fresh();
+  // the torso's outline in the T-pose: half width, front and back every 3 cm of height
+  const { position: P, skinIndex: J, skinWeight: W } = shirt.geometry.attributes, { bones: B, boneInverses: inv } = shirt.skeleton;
+  const armR = ARM_R * (ctx.slimArms ?? 1), STEP = 0.03, outline = new Map(), v = V();
+  for (let i = 0; i < P.count; i++) {
+    let top = 0; for (let k = 1; k < 4; k++) if (W.getComponent(i, k) > W.getComponent(i, top)) top = k;
+    if (!/hip|spine/.test(B[J.getComponent(i, top)].name)) continue;
+    v.fromBufferAttribute(P, i);
+    const row = Math.round(v.y / STEP), o = outline.get(row) ?? [0, 0, 0];
+    outline.set(row, [Math.max(o[0], Math.abs(v.x)), Math.max(o[1], v.z), Math.max(o[2], -v.z)]);
+  }
+  const rows = [...outline.keys()], waist = Math.min(...rows), neck = Math.max(...rows.filter(r => outline.get(r)[0] > 0.1));
+  const core = ['hip', 'spine001', 'spine002'].map(n => { const i = B.findIndex(b => b.name === n), rest = inv[i].clone().invert(); return { b: B[i], rest, back: inv[i], y: V().setFromMatrixPosition(rest).y }; });
+  const out = (p, r, sum) => {                             // add the shortest way out of the torso for a ball at p; returns how deep it was
+    let deep = 0; const way = V();
+    core.forEach((c, k) => {
+      const q = p.clone().applyMatrix4(c.inv);             // where p would be in the T-pose
+      if (q.y < (k ? c.y - STEP : (waist - 3) * STEP) || q.y > (k < 2 ? core[k + 1].y + STEP : (neck + 1) * STEP)) return;
+      const o = outline.get(Math.min(Math.max(Math.round(q.y / STEP), waist), neck));
+      const a = o[0] + r + (q.y < waist * STEP ? HIP_ROOM : 0), b = (q.z > 0 ? o[1] : o[2]) + r, d = Math.hypot(q.x / a, q.z / b);
+      if (d >= 1) return;
+      const n = V().set(q.x / (a * a), 0, q.z / (b * b)); if (n.lengthSq() < 1e-6) n.set(0, 0, 1);
+      n.normalize();                                       // slide along n until it reaches the outline
+      const A = (n.x / a) ** 2 + (n.z / b) ** 2, H = q.x * n.x / (a * a) + q.z * n.z / (b * b), len = (-H + Math.sqrt(H * H + A * (1 - d * d))) / A;
+      if (len > deep) { deep = len; way.copy(q.addScaledVector(n, len).applyMatrix4(c.fwd)).sub(p); }
+    });
+    if (deep) sum.add(way);
+    return deep;
+  };
+  const last = Math.round(clip.duration * 30), nF = last + 1, end = Math.min(frames + CLEAR_EASE, last);
+  const arms = SIDES.map(s => ({ bones: ARM.map(n => root.getObjectByName(n + s)), wrist: [], elbow: [] }));
+  const frame = f => { pose(clip, Math.min(f / 30, clip.duration)); for (const c of core) { c.inv = c.rest.clone().multiply(c.b.matrixWorld.clone().invert()); c.fwd = c.inv.clone().invert(); } };
+  // turn the whole arm from the shoulder, so the elbow stays exactly as bent as in the mocap: the wrist goes toward H + dw, the elbow toward E + de
+  const swing = (bones, base, S, E, H, dw, de) => {
+    bones[0].quaternion.copy(base); bones[0].updateWorldMatrix(false, true);
+    const q = new THREE.Quaternion().setFromUnitVectors(H.clone().sub(S).normalize(), H.clone().add(dw).sub(S).normalize());
+    const axis = H.clone().sub(S).applyQuaternion(q).normalize(), flat = x => x.addScaledVector(axis, -x.dot(axis));
+    const from = flat(E.clone().sub(S).applyQuaternion(q)), to = flat(from.clone().add(de)), far = from.length();
+    const roll = Math.atan2(V().crossVectors(from, to).dot(axis), from.dot(to)) * THREE.MathUtils.smoothstep(far, 0.005, 0.03);   // a straight arm has no elbow to roll
+    turnBone(bones[0], q.premultiply(new THREE.Quaternion().setFromAxisAngle(axis, roll)));
+  };
+  const chest = core[2].b, turn = new THREE.Quaternion();
+  for (let f = 0; f <= end; f++) {
+    frame(f); chest.getWorldQuaternion(turn).invert();
+    for (const a of arms) {
+      const [S, E, H] = a.bones.map(posOf), dw = V(), de = V(), base = a.bones[0].quaternion.clone();
+      for (let pass = 0; pass < 12; pass++) {
+        const e = posOf(a.bones[1]), h = posOf(a.bones[2]), fist = V().set(0, FIST_AT, 0).applyMatrix4(a.bones[2].matrixWorld), w = V(), x = V();
+        let deep = Math.max(out(fist, FIST_R, w), out(h, armR, w), out(e.clone().lerp(h, 0.6), armR, w), out(e.clone().lerp(h, 0.3), armR, x), out(e, armR, x));
+        if (deep < 0.002) break;
+        dw.addScaledVector(w, 0.45); de.addScaledVector(x, 0.8); if (!w.lengthSq()) dw.addScaledVector(x, 0.25);
+        swing(a.bones, base, S, E, H, dw, de);
+      }
+      a.bones[0].quaternion.copy(base);                    // the mixer skips bones whose keys don't change, so hand it back as it left it
+      a.wrist.push(dw.applyQuaternion(turn)); a.elbow.push(de.applyQuaternion(turn));      // kept relative to the chest, so easing survives her turns
+    }
+  }
+  // ease: hold each push a little longer than it is needed, then smooth
+  const smooth = list => {
+    const n = list.length, at = i => list[loops ? (i + n) % n : Math.min(Math.max(i, 0), n - 1)];
+    const held = list.map((_, i) => { let m = at(i); for (let k = -2; k <= 2; k++) if (at(i + k).length() > m.length()) m = at(i + k); return m; });
+    return list.map((_, i) => { const s = V(); let t = 0; for (let k = -8; k <= 8; k++) { const w = Math.exp(-k * k / 18); s.addScaledVector(held[loops ? (i + k + n) % n : Math.min(Math.max(i + k, 0), n - 1)], w); t += w; } return s.divideScalar(t); });
+  };
+  for (const a of arms) { a.wrist = smooth(a.wrist); a.elbow = smooth(a.elbow); }
+  const tracks = arms.map(a => clip.tracks.find(t => t.name === a.bones[0].name + '.quaternion'));
+  if (tracks.some(t => !t)) return;
+  const times = new Float32Array(nF), vals = tracks.map(() => new Float32Array(nF * 4));
+  for (let f = 0; f < nF; f++) {
+    times[f] = Math.min(f / 30, clip.duration); frame(f); chest.getWorldQuaternion(turn);
+    const fade = loops ? 1 : 1 - THREE.MathUtils.smoothstep(f, frames, end);
+    arms.forEach((a, i) => {
+      const base = a.bones[0].quaternion.clone();
+      if (f <= end && fade > 0) {
+        const dw = a.wrist[f].clone().applyQuaternion(turn).multiplyScalar(fade), de = a.elbow[f].clone().applyQuaternion(turn).multiplyScalar(fade);
+        if (dw.length() + de.length() > 1e-4) swing(a.bones, base, ...a.bones.map(posOf), dw, de);
+      }
+      a.bones[0].quaternion.toArray(vals[i], f * 4); a.bones[0].quaternion.copy(base);
+    });
+  }
+  tracks.forEach((t, i) => { t.times = times; t.values = vals[i]; });
+  fresh();
 }
 // how far from the spot she stands on any part of the body gets during a clip, metres
 function roomFor(clip) {
