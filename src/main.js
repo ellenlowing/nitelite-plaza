@@ -1438,7 +1438,8 @@ class Dancer {
   get waiting() { return cypher.on && this.state === 'idle' && !this.target && this.waitUntil === null && cypher.current !== this; }
   // clap, groove or watch on top of whatever the clips are playing
   ringMoves(dt) {
-    const beat = ringBeat(), now = this.waiting ? ringMove(beat, dancers.indexOf(this)) : null, w = this.ring;
+    const beat = ringBeat(), w = this.ring;
+    const now = this.waiting ? ringMove(beat, dancers.indexOf(this)) : group.on && this.state === 'idle' && !this.target ? group.moveFor(this) : null;
     let all = 0;
     for (const k in w) { w[k] = THREE.MathUtils.clamp(w[k] + (k === now ? dt : -dt) / RING_FADE, 0, 1); all += w[k]; }
     // follow whoever has the middle, or is on the way there
@@ -1552,7 +1553,8 @@ class Dancer {
         this.danceFrac = ph / loop;
       } else if (el >= loop || el < -(this.introT() + 2 * BAR)) {
         this.danceFrac = 1;                                  // choreography finished
-        if (cypher.on) cypher.finished(this);                 // back to the ring; the next dancer takes the middle
+        if (group.on) group.finished(this);                   // cheer on whoever is still dancing
+        else if (cypher.on) cypher.finished(this);            // back to the ring; the next dancer takes the middle
         else if (wander) this.wanderOff(); else this.setState('idle', FADE, RETURN_TIME);   // walk off, or settle back to idle
       } else {
         // before the synced start: original mocap speed; from the synced start on: tempo-fitted speed
@@ -1579,6 +1581,10 @@ class Dancer {
       } else if (dist < ARRIVE_DIST && this.mission === 'home') {
         this.target = null; this.mission = null; this.gentle = false;
         this.faceYaw = Math.atan2(-this.root.position.x, -this.root.position.z);   // back in the ring, facing the middle
+        this.setState('idle');
+      } else if (dist < ARRIVE_DIST && this.mission === 'group') {
+        this.target = null; this.mission = null; this.gentle = false;
+        this.faceYaw = group.yaw;                                                  // in formation, facing the camera; the group says when to dance
         this.setState('idle');
       } else if (dist < ARRIVE_DIST) {
         this.target = null; this.mission = null;
@@ -1625,7 +1631,7 @@ const cypher = {
   plan: null,                       // who goes next, when they leave the ring, and the synced start they walk in for
   start() {
     this.on = true; this.order = dancers.slice(); this.idx = -1; this.current = this.next = this.plan = null;
-    for (const d of dancers) if (d.state !== 'idle' || d.target || d.waitUntil !== null) { d.mission = null; d.goHome(d.state === 'dance' ? RETURN_TIME : 0); }
+    for (const d of dancers) if (d.state !== 'idle' || d.target || d.waitUntil !== null || d.home.distanceTo(d.root.position) > 2 * ARRIVE_DIST) { d.mission = null; d.goHome(d.state === 'dance' ? RETURN_TIME : 0); }
   },
   stop() { this.on = false; this.current = this.next = this.plan = null; for (const d of dancers) { d.mission = null; d.slot = null; } },
   tick() {
@@ -1654,6 +1660,151 @@ const cypher = {
     if (d === this.current) { this.current = this.next; this.next = null; } else if (d === this.next) this.next = null;
   },
 };
+// the group dance: everybody drops what they're doing, walks into a formation facing the camera and bounces on the beat. Each dancer then plays
+// their own run-up, timed so that all the dances hit the same "1" together. Afterwards the lobby goes back to what it was doing.
+const GROUP_COL = 2.3, GROUP_ROW = 2.0;       // metres between neighbours in a row, and between rows (every other row stands in the gaps)
+const GROUP_READY = 1.2;                      // seconds everyone gets in formation, at the least, before the first run-up
+const GROUP_CHEER = 1.5;                      // seconds together after the last dance
+const GROUP_TALL = 6;                         // how strongly shorter dancers are put in front (square metres of extra walking it's worth)
+const GROUP_TWINS = 4;                        // the same for two dancers with the same face side by side
+const GROUP_BUMP = 200;                       // the same for walks that would run into each other
+const GROUP_NEAR = 2 * Math.max(...CHARS.map(c => c.still)) + 0.05;       // bodies closer than this touch
+const WALK_TICK = 0.1;                        // walks are compared at this many seconds apart
+function walkTrack(d, from, yaw, to, gentle) {                            // where she is at every WALK_TICK of a walk
+  const w = { pos: from.clone(), yaw }, out = [w.pos.clone()];
+  for (let n = 1; n < 3000 && Math.hypot(to.x - w.pos.x, to.z - w.pos.z) >= ARRIVE_DIST; n++) {
+    stepWalk(w, to, gentle, d.char.legs, WALK_TICK / 3);
+    if (n % 3 === 0) out.push(w.pos.clone());
+  }
+  out.push(to.clone());
+  return out;
+}
+function tracksBump(a, b) {                                               // seconds two walks spend too close (whoever arrives first stands there)
+  let t = 0;
+  for (let i = 0, n = Math.max(a.length, b.length); i < n; i++) {
+    const p = a[Math.min(i, a.length - 1)], q = b[Math.min(i, b.length - 1)];
+    if (Math.hypot(p.x - q.x, p.z - q.z) < GROUP_NEAR) t += WALK_TICK;
+  }
+  return t;
+}
+const countEl = document.getElementById('count');
+const group = {
+  on: false, resume: null, roaming: new Set(), yaw: 0,
+  start: 0,                         // the synced start everyone shares, in music time
+  done: new Set(),                  // who has finished their dance
+  cheer: 0, shown: '',
+  begin() {
+    this.resume = cypher.on;
+    this.roaming = new Set(cypher.on ? [] : dancers.filter(d => d.state === 'dance' || d.state === 'walk' || d.waitUntil !== null || d.wish));      // free roam: who was busy walking and dancing
+    cypher.stop();
+    this.on = true; this.done.clear(); this.cheer = 0;
+    this.yaw = Math.atan2(camera.position.x, camera.position.z);      // the formation is centred on the floor
+    const walks = this.formation();
+    dancers.forEach((d, i) => {
+      const soft = d.state === 'dance' || d.state === 'scrub';
+      d.walkTo(walks[i].to, soft ? RETURN_TIME : 0);
+      d.mission = 'group'; d.gentle = soft;
+    });
+    this.arm(Math.max(...walks.map(w => w.time)));
+    groupLabel();
+  },
+  // the first shared "1" that leaves everyone time to walk over, get ready and play their run-up
+  arm(walk) {
+    this.start = nextDanceStart(musicTime() + walk + GROUP_READY + ENTER_TIME + Math.max(...dancers.map(d => d.introT())));
+  },
+  spots() {                         // rows facing the camera, the front one first
+    const n = dancers.length, per = n <= 3 ? n : Math.ceil(Math.sqrt(1.5 * n)), rows = Math.ceil(n / per), out = [];
+    for (let i = n, row = rows - 1; i > 0; i -= per, row--) {
+      const k = Math.min(per, i), shift = rows > 1 && k === per ? (row % 2 ? 0.25 : -0.25) : 0;
+      for (let c = 0; c < k; c++) out.push({ x: (c - (k - 1) / 2 + shift) * GROUP_COL, z: ((rows - 1) / 2 - row) * GROUP_ROW, row });
+    }
+    const fit = Math.min(1, (FLOOR_RADIUS - 0.8) / Math.max(...out.map(p => Math.hypot(p.x, p.z)), 1e-6)), s = Math.sin(this.yaw), c = Math.cos(this.yaw);
+    return out.map(p => ({ row: p.row, at: new THREE.Vector3((p.x * c + p.z * s) * fit, 0, (p.z * c - p.x * s) * fit) }));
+  },
+  // who stands where: short walks, short dancers in front, and nobody bumping on the way in (or back to the ring). Swaps pairs until none helps.
+  formation() {
+    const spots = this.spots(), n = dancers.length, tallest = Math.max(...dancers.map(d => d.char.tall), 1e-6);
+    const walks = dancers.map(d => spots.map(({ at, row }) => {
+      const track = walkTrack(d, d.root.position, d.yaw, at, d.state === 'dance' || d.state === 'scrub');
+      return {
+        to: at, time: track.length * WALK_TICK, track, back: this.resume ? walkTrack(d, at, this.yaw, d.home, false) : null,
+        cost: d.root.position.distanceToSquared(at) + GROUP_TALL * row * (1 - d.char.tall / tallest),
+      };
+    }));
+    const pick = dancers.map((_, i) => i);
+    const seen = new Map();         // the same pairs come up again and again
+    const bump = (i, j) => {
+      if (i > j) [i, j] = [j, i];
+      const key = ((i * n + pick[i]) * n + j) * n + pick[j];
+      if (!seen.has(key)) { const a = walks[i][pick[i]], b = walks[j][pick[j]]; seen.set(key, tracksBump(a.track, b.track) + (a.back ? tracksBump(a.back, b.back) : 0)); }
+      return seen.get(key);
+    };
+    const twins = (i, j) => dancers[i].char === dancers[j].char && walks[i][pick[i]].to.distanceTo(walks[j][pick[j]].to) < 1.2 * GROUP_COL;
+    const clash = (i, j) => GROUP_BUMP * bump(i, j) + (twins(i, j) ? GROUP_TWINS : 0);
+    const costOf = (i, j) => {      // everything that depends on where these two stand
+      let c = walks[i][pick[i]].cost + walks[j][pick[j]].cost + clash(i, j);
+      for (let k = 0; k < n; k++) if (k !== i && k !== j) c += clash(i, k) + clash(j, k);
+      return c;
+    };
+    let best = null, least = Infinity;
+    for (let tries = n <= 12 ? 40 : 1; tries > 0; tries--) {      // swapping can get stuck, so start over from a few random line-ups and keep the best
+      for (let round = 0, better = true; better && round < 12; round++) {
+        better = false;
+        for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) {
+          const was = costOf(i, j);
+          [pick[i], pick[j]] = [pick[j], pick[i]];
+          if (costOf(i, j) < was - 1e-6) better = true; else [pick[i], pick[j]] = [pick[j], pick[i]];
+        }
+      }
+      let sum = 0;
+      for (let i = 0; i < n; i++) { sum += walks[i][pick[i]].cost; for (let j = i + 1; j < n; j++) sum += clash(i, j); }
+      if (sum < least) { least = sum; best = pick.slice(); }
+      for (let i = n - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [pick[i], pick[j]] = [pick[j], pick[i]]; }
+    }
+    return dancers.map((_, i) => walks[i][best[i]]);
+  },
+  moveFor(d) { return this.done.has(d) ? 'clap' : 'groove'; },
+  finished(d) { this.done.add(d); d.setState('idle', FADE, RETURN_TIME); },
+  replan() {                        // the clock changed (new song, new tempo): everyone gets ready again where they are
+    this.done.clear(); this.cheer = 0;
+    let walk = 0;
+    for (const d of dancers) {
+      d.waitUntil = null;
+      if (d.state === 'dance') d.setState('idle', FADE, RETURN_TIME);
+      if (d.target) walk = Math.max(walk, walkTrack(d, d.root.position, d.yaw, d.target, d.gentle).length * WALK_TICK);
+    }
+    this.arm(walk);
+  },
+  tick(dt) {
+    if (!this.on) return;
+    const now = musicTime();
+    for (const d of dancers) {
+      if (d.state !== 'idle' || d.target || this.done.has(d)) continue;
+      const at = d.curtain(this.start);
+      d.danceStart = this.start; d.waitUntil = at - now < BAR ? at : null;            // someone who gets there late joins in, in time with the rest
+    }
+    if (this.done.size === dancers.length && (this.cheer += dt) > GROUP_CHEER) return this.end();
+    const beats = (this.start + leadBeats * BEAT - now) / BEAT;                        // to the "1"
+    this.show(beats > 3 ? 'Get ready' : beats > 0 ? String(Math.ceil(beats)) : beats > -2 ? 'Go!' : '');
+  },
+  show(text) {
+    if (text === this.shown) return;
+    this.shown = text; countEl.textContent = text; countEl.classList.toggle('big', text !== '' && text !== 'Get ready');
+    countEl.classList.remove('pop'); void countEl.offsetWidth; if (text) countEl.classList.add('pop');
+  },
+  end() {                           // back to the cypher, or to roaming
+    this.on = false; this.show('');
+    for (const d of dancers) { d.mission = null; d.waitUntil = null; }
+    if (this.resume) cypher.start();
+    else for (const d of dancers) {
+      d.target = null; d.gentle = false;
+      if (d.state !== 'idle') d.setState('idle', FADE, d.state === 'dance' ? RETURN_TIME : 0);
+    }
+    if (!this.resume && wander) for (const d of dancers) if (this.roaming.has(d)) d.wanderOff();
+    groupLabel();
+  },
+};
+function groupLabel() { document.getElementById('groupBtn').textContent = group.on ? '★ Stop group dance' : '★ Group dance'; }
 let selected = dancers[0];
 function selectDancer(d) {          // the Sync tools follow the selected dancer's character
   selected = d;
@@ -1674,6 +1825,7 @@ renderer.domElement.addEventListener('pointerup', ev => {
   raycaster.setFromCamera(ndc, camera);
   const hits = raycaster.intersectObjects(dancers.map(d => d.hit), false);
   if (hits.length) { selectDancer(hits[0].object.userData.dancer); return; }
+  if (group.on) return;                                     // nobody leaves the formation
   const p = new THREE.Vector3();
   if (!raycaster.ray.intersectPlane(groundPlane, p)) return;
   const r = Math.hypot(p.x, p.z);
@@ -1698,13 +1850,14 @@ renderer.setAnimationLoop(() => {
   controls.update();
   syncUI.tick();
   cypher.tick();
+  group.tick(dt);
   for (const d of dancers) d.update(dt);
   for (const d of dancers) {          // name tags, well above the heads so they never cover the motion
     _tp.set(d.root.position.x, TAG_H + d.char.tall, d.root.position.z).project(camera);
     const vis = _tp.z < 1 && Math.abs(_tp.x) < 1.2;
     d.tag.style.display = vis ? 'block' : 'none';
     if (vis) d.tag.style.transform = `translate(-50%, -100%) translate(${(_tp.x * 0.5 + 0.5) * innerWidth}px, ${Math.max(70, (-_tp.y * 0.5 + 0.5) * innerHeight)}px)`;
-    d.tag.classList.toggle('on', cypher.current === d);
+    d.tag.classList.toggle('on', group.on ? d.state === 'dance' : cypher.current === d);
   }
   selectRing.position.x = selected.root.position.x;
   selectRing.position.z = selected.root.position.z;
@@ -1716,7 +1869,7 @@ renderer.setAnimationLoop(() => {
   }
   renderer.render(scene, camera);
   fpsAcc += dt; fpsN++;
-  if (fpsAcc > 0.5) { statusEl.textContent = `${backend} · ${DANCER_COUNT} dancer${DANCER_COUNT > 1 ? 's' : ''} · ${Math.round(fpsN / fpsAcc)} fps · ${selected.char.label}: ${selected.state}${cypher.on && cypher.current ? ` · cypher: ${cypher.current.char.label} in the middle` : ''}`; fpsAcc = fpsN = 0; }
+  if (fpsAcc > 0.5) { statusEl.textContent = `${backend} · ${DANCER_COUNT} dancer${DANCER_COUNT > 1 ? 's' : ''} · ${Math.round(fpsN / fpsAcc)} fps · ${selected.char.label}: ${selected.state}${cypher.on && cypher.current ? ` · cypher: ${cypher.current.char.label} in the middle` : ''}${group.on ? ' · group dance' : ''}`; fpsAcc = fpsN = 0; }
 });
 
 // ---------- music button ----------
@@ -1740,6 +1893,7 @@ const nowEl = document.getElementById('nowPlaying');
 const showSong = () => { nowEl.textContent = `♪ ${SONGS[songIdx].title} · ${+BPM.toFixed(1)} BPM · dance at ${(speed * 100).toFixed(0)}% speed`; };
 // dancers re-plan on a changed clock: anyone mid-dance walks off (or settles) and re-syncs; anyone waiting gets a fresh start
 function replanDancers() {
+  if (group.on) { group.replan(); return; }
   for (const d of dancers) {
     if (d.state === 'dance' && cypher.on) cypher.finished(d);      // the cypher sends the next dancer in on the new clock
     else if (d.state === 'dance') { if (wander) d.wanderOff(); else d.rearm(); }
@@ -1819,6 +1973,7 @@ function setEnd(f) {
 }
 function shiftGrid(fn) {            // keep already-dancing dancers in step with the moved grid
   const before = gridOffset(); fn(); const delta = gridOffset() - before;
+  group.start += delta;
   for (const d of dancers) { d.danceStart += delta; if (d.slot !== null) d.slot += delta; }
   refreshLabels();
 }
@@ -1857,8 +2012,10 @@ $('charBeat').addEventListener('change', e => { const v = parseFloat(e.target.va
 $('lead').addEventListener('input', e => { leadBeats = +e.target.value; refreshLabels(); });
 $('fit16').addEventListener('click', () => { syncEnd = Math.round(startFrame + 16 * 30 * BEAT * speed * A.tune.beatFrames / MOCAP_BEAT_FRAMES); if (endFrameSel < syncEnd) setEnd(syncEnd); else refreshLabels(); });
 $('sSlider').addEventListener('input', e => { syncEnd = +e.target.value; refreshLabels(); });
+const cypherWanted = () => (group.on ? group.resume : cypher.on);
 const setCypher = on => {
-  if (on) { for (const d of dancers) d.wish = null; cypher.start(); }
+  if (group.on) group.resume = on;                                         // takes effect when the group dance is over
+  else if (on) { for (const d of dancers) d.wish = null; cypher.start(); }
   else {
     const going = dancers.filter(d => d.state === 'walk' && d.target).map(d => [d, d.target]);
     cypher.stop();
@@ -1867,8 +2024,11 @@ const setCypher = on => {
   }
   $('cypherBtn').textContent = on ? '◎ Cypher: on' : '◎ Cypher: off';
 };
-$('cypherBtn').addEventListener('click', () => setCypher(!cypher.on));
-addEventListener('keydown', e => { if (e.code === 'KeyC' && !e.metaKey && !e.ctrlKey) setCypher(!cypher.on); });
+$('cypherBtn').addEventListener('click', () => setCypher(!cypherWanted()));
+addEventListener('keydown', e => { if (e.code === 'KeyC' && !e.metaKey && !e.ctrlKey) setCypher(!cypherWanted()); });
+const toggleGroup = () => { if (group.on) group.end(); else group.begin(); };
+$('groupBtn').addEventListener('click', toggleGroup);
+addEventListener('keydown', e => { if (e.code === 'KeyG' && !e.metaKey && !e.ctrlKey && !e.repeat) toggleGroup(); });
 $('cypherBtn').textContent = cypher.on ? '◎ Cypher: on' : '◎ Cypher: off';
 if (cypher.on) cypher.start();
 const toggleTools = () => { const t = $('tools'); t.style.display = t.style.display === 'block' ? 'none' : 'block'; };
