@@ -29,15 +29,6 @@
       "nudgeMs": 0,
       "lead": 0.5,
       "speed": 1.03858
-    },
-    "spankthousand": {
-      "beatShift": 3,
-      "phrase": 0,
-      "nudgeMs": 0,
-      "lead": 0.5,
-      "speed": null,
-      "bpm": 98,
-      "offset": 0.015
     }
   },
   "chars": {

@@ -30,16 +30,29 @@ const CHAR_DEFS = [   // the lobby's characters: each has its own model, mocap d
     // stripes, and the green event wristband on his right wrist
     tee: { color: 0xecb0b4, loose: true, grain: 0.15, wristband: 0x4fc95a },
     pants: { color: 0x39434f, shape: 'straight', shoes: { color: 0x17171a, stripes: 0xf2f2ee } } },
+  // Killab's reference video plays a song we don't have: 101.9 BPM by its snares, so 17.664 mocap frames a beat. Mocap frame f is video time
+  // (f - 1) / 30 s. The kick that opens an eight-count falls at 0.85 s (frame 26.5; the beat drops exactly one eight-count later), so that is his "1".
+  // Our dances start 1.5 beats before the kick on the song's "1" (`lead`, plus SONG_ONE), which is before his take begins. So his synced start is one
+  // eight-count in, at 141, and `introSync` plays the frames before it at the song's tempo too: he is on the beat from his first frame.
+  // The dance runs to 457, a few steps into his walk up to the camera, and `walkOff` carries that walk on instead of pulling him back. The joints were matched to the video (tools/blender/video_refine), so his head's lean is
+  // real as well as his torso's: keepLean 'all'.
+  { id: 'killab', file: 'killab.glb', label: 'Killab', height: 61.8 / 61, def: { startFrame: 141, endFrame: 457, syncEnd: 457, introFrom: 2, beatFrames: 17.664, rev: 3 }, introSync: true, walkOff: true, hatTrick: true, keepLean: 'all',
+    // his outfit from Ellen's reference photos: purple baseball cap worn backwards, white tank top, loose grey sweats over black shoes
+    cap: { color: 0x5c34a8 },
+    muscle: 1,       // a slightly bigger build: 0 is the plain Mii body
+    tee: { color: 0xf0efea, tank: true },
+    pants: { color: 0x6b737d, shape: 'sweats', shoes: { color: 0x131316 } } },
   // Ro danced to Planet Bump too (his video's audio starts 33.457 s into the track, and mocap frame f is video time (f - 3) / 30 s).
   // Two eight-counts from half a beat before the "1" at 3.27 s take him to 372, then he jumps: his heels meet at 383, on the next "1".
-  { id: 'ro', file: 'ro.glb', label: 'Ro', height: 1.7 / 1.549, def: { startFrame: 92, endFrame: 398, syncEnd: 372, introFrom: 12, beatFrames: 17.476 } },
+  // hidden: out of the lobby for now (his model isn't loaded either); delete the flag to bring him back.
+  { id: 'ro', file: 'ro.glb', label: 'Ro', hidden: true, height: 1.7 / 1.549, def: { startFrame: 92, endFrame: 398, syncEnd: 372, introFrom: 12, beatFrames: 17.476 } },
   // The same Ro with his second take, also to Planet Bump: his video's audio starts 49.026 s into the track, mocap frame f is video time (f - 3) / 30 s.
   // The "1" at 1.68 s puts the synced start at 45; two eight-counts take him to 324, then his hands come down from behind his head.
   { id: 'ro2', file: 'ro2.glb', label: 'Ro 2', height: 1.7 / 1.549, def: { startFrame: 45, endFrame: 339, syncEnd: 324, introFrom: 5, beatFrames: 17.476, rev: 2 } },
-];
+].filter(c => !c.hidden);
 const CYPHER = params.get('cypher') !== '0';      // dance cypher: dancers ring the floor and take turns in the middle (?cypher=0 for the free-roam lobby)
 const CYPHER_R = 2.8;                               // ring radius, metres
-const DANCER_COUNT = Math.min(Math.max(parseInt(params.get('n') || String(CYPHER ? 6 : CHAR_DEFS.length), 10) || 1, 1), 40);
+const DANCER_COUNT = Math.min(Math.max(parseInt(params.get('n') || String(CHAR_DEFS.length), 10) || 1, 1), 40);   // one of each character; ?n=6 brings doubles back
 
 // ---------- tunables ----------
 const WALK_SPEED = 0.75;      // m/s, matched to the walk cycle's stride
@@ -53,13 +66,9 @@ const FLOOR_RADIUS = 9;
 const FILE_DEFAULTS = await fetch('./settings.json', { cache: 'no-store' }).then(r => (r.ok ? r.json() : {})).catch(() => ({}));
 const SAVED = { ...FILE_DEFAULTS, ...JSON.parse(localStorage.getItem('miiSync2') || '{}') };
 const SAVED_CAM = JSON.parse(localStorage.getItem('miiCam') || 'null') || FILE_DEFAULTS.cam || null;
-// the radio: tempo and first-beat offset come from analysing each track; downbeat/phrase/nudge are tuned by ear per song
-const SONGS = [
-  { id: 'planet_bump', title: 'PLANET BUMP (feat. DJ AURA)', file: 'planet_bump.m4a', bpm: 103, offset: 0.03 },
-  { id: 'spankthousand', title: 'SPANKTHOUSAND', file: 'spankthousand.m4a', bpm: 98, offset: 0.015 },   // steady 98 BPM through the whole track
-];
-let songIdx = Math.max(0, SONGS.findIndex(x => x.id === SAVED.song));
-let BPM = SONGS[songIdx].bpm, DETECTED_OFFSET = SONGS[songIdx].offset;
+// the song: tempo and first-beat offset come from analysing the track; downbeat/phrase/nudge are tuned by ear
+const SONG = { id: 'planet_bump', title: 'PLANET BUMP (feat. DJ AURA)', file: 'planet_bump.m4a', bpm: 103, offset: 0.03 };
+let BPM = SONG.bpm, DETECTED_OFFSET = SONG.offset;
 let BEAT = 60 / BPM, BAR = BEAT * 4;
 // choreography settings are per character (older settings files kept Ellen's at the top level)
 for (const c of CHAR_DEFS) {
@@ -84,16 +93,9 @@ const settle = x => 1 - Math.exp(-x) * (1 + x + 0.5 * x * x);        // ease wit
 const SETTLE_NORM = settle(SETTLE_K);                          // spring stiffness of the ease (critically damped)
 const MOCAP_BEAT_FRAMES = 18.15;   // Ellen's dance's own beat, measured from the mocap (~99 BPM); every character's rate is scaled from this
 const autoSpeed = () => MOCAP_BEAT_FRAMES / (30 * BEAT);   // playback rate that lines the mocap beat up with the song
-// per-song timing tune (older settings files kept one set at the top level: that was Planet Bump's)
-const songTune = {};
-for (const x of SONGS) {
-  const t = SAVED.songs?.[x.id];
-  songTune[x.id] = t ? { ...t } : x.id === 'planet_bump'
-    ? { beatShift: SAVED.beatShift ?? 0, phrase: SAVED.phrase ?? 0, nudgeMs: SAVED.nudgeMs ?? 0, lead: SAVED.lead ?? 0.5, speed: SAVED.speed ?? null }
-    : { beatShift: 0, phrase: 0, nudgeMs: 0, lead: 0.5, speed: null };
-}
-const tune0 = songTune[SONGS[songIdx].id];
-if (tune0.bpm) { BPM = tune0.bpm; BEAT = 60 / BPM; BAR = BEAT * 4; }              // tempo/offset the user tapped in for this song win over the analysis
+// the song's timing tune (older settings files kept it at the top level)
+const tune0 = SAVED.songs?.[SONG.id] ?? { beatShift: SAVED.beatShift, phrase: SAVED.phrase, nudgeMs: SAVED.nudgeMs, lead: SAVED.lead, speed: SAVED.speed };
+if (tune0.bpm) { BPM = tune0.bpm; BEAT = 60 / BPM; BAR = BEAT * 4; }              // tempo/offset the user tapped in win over the analysis
 if (tune0.offset != null) DETECTED_OFFSET = tune0.offset;
 let speed = tune0.speed ?? autoSpeed();
 let leadBeats = tune0.lead ?? 0.5;             // dance starts this many beats before the downbeat (0.5 = the "and" count)
@@ -136,9 +138,13 @@ const camState = () => ({ pos: camera.position.toArray().map(v => +v.toFixed(3))
 controls.addEventListener('end', () => localStorage.setItem('miiCam', JSON.stringify(camState())));
 
 // ---------- music clock ----------
-const audio = new Audio('./assets/' + SONGS[songIdx].file); audio.loop = false; audio.preload = 'auto'; audio.volume = 0.8;
+const audio = new Audio('./assets/' + SONG.file); audio.loop = false; audio.preload = 'auto'; audio.volume = 0.8;
 let virtualT = 0;                                   // runs before music starts so the beat grid is continuous
-const musicTime = () => (audio.paused ? virtualT : audio.currentTime);
+// The song loops, but this clock keeps counting up, so a dance that crosses the loop carries on. Each pass counts as a whole number of eight-counts
+// (Planet Bump is 31 of them, plus 0.05 s), which keeps the beat grid lined up with the audio on every pass.
+let loopBase = 0;                                   // clock time at which the current pass of the song began
+const songLength = () => Math.max(1, Math.round((audio.duration || 144.52) / EIGHT)) * EIGHT;
+const musicTime = () => (audio.paused ? virtualT : loopBase + audio.currentTime);
 const nextBar = t => (Math.floor((t - gridOffset()) / BAR) + 1) * BAR + gridOffset();
 // next moment the choreography may start: `leadBeats` before a downbeat, and far enough ahead for the crossfade
 let EIGHT = BEAT * 8;
@@ -419,7 +425,7 @@ for (const ch of CHARS) ch.gltf.scene.traverse(o => {
 // the front of the chest. It moves with the skin. The print is small on purpose, so it looks soft like an old game texture.
 const TEE = { sleeve: 0.2, soft: 0.004, printY: 0.714, printW: 0.18 };      // T-pose metres: hem distance from the middle, edge softness, print centre and width
 for (const ch of CHARS) {
-  if (!ch.tee || ch.tee.loose) continue;
+  if (!ch.tee?.print || ch.tee.loose) continue;
   const map = await new THREE.TextureLoader().loadAsync('./assets/' + ch.tee.print);
   map.colorSpace = THREE.SRGBColorSpace; map.anisotropy = 4;
   let skin = null; ch.gltf.scene.traverse(o => { if (o.material?.name === 'mii_skin') skin = o.material.color; });
@@ -434,6 +440,175 @@ for (const ch of CHARS) {
     o.material = m;
   });
 }
+
+// ---------- arms in the idle and the walk ----------
+// hang the arms a little wider in the idle and the walk; the dances keep every arm where the mocap has it
+function hangWider(ch, degrees) {
+  const root = ch.gltf.scene, q = new THREE.Quaternion(), forward = new THREE.Vector3(0, 0, 1);
+  root.updateMatrixWorld(true);
+  for (const [s, dir] of [['L', 1], ['R', -1]]) {
+    const parent = root.getObjectByName('bicep' + s).parent.getWorldQuaternion(new THREE.Quaternion());
+    const out = parent.clone().invert().multiply(new THREE.Quaternion().setFromAxisAngle(forward, dir * THREE.MathUtils.degToRad(degrees))).multiply(parent);
+    for (const clip of ch.gltf.animations) {
+      const t = !ch.danceNames.includes(clip.name) && clip.tracks.find(x => x.name === `bicep${s}.quaternion`);
+      if (!t) continue;
+      t.values = t.values.slice();
+      for (let i = 0; i < t.values.length; i += 4) q.fromArray(t.values, i).premultiply(out).toArray(t.values, i);
+    }
+  }
+}
+
+// ---------- tank tops ----------
+// A `tank` tee is painted on the body like the printed one: cloth inside the armholes and below the scooped neck, skin everywhere else.
+const TANK = { armpit: 0.69, strapY: 0.765, side: 0.13, strap: 0.070, neck: 0.040, front: 0.752, back: 0.790, rise: 0.085, trim: 0.007 };   // T-pose metres
+for (const ch of CHARS) {
+  if (!ch.tee?.tank) continue;
+  let skin = null; ch.gltf.scene.traverse(o => { if (o.material?.name === 'mii_skin') skin = o.material.color; });
+  ch.gltf.scene.traverse(o => {
+    if (o.material?.name !== 'mii_shirt') return;
+    o.geometry.setAttribute('tpose', o.geometry.attributes.position.clone());      // stretchBody() moves the points later
+    const m = new THREE.MeshStandardNodeMaterial({ name: 'mii_shirt', roughness: 0.9, metalness: 0, side: o.material.side });
+    const p = attribute('tpose', 'vec3'), x = p.x.abs();
+    const arm = mix(TANK.side, TANK.strap, smoothstep(TANK.armpit, TANK.strapY, p.y)).sub(x);                     // how far inside the armhole
+    const scoop = mix(TANK.back, TANK.front, step(0, p.z)).add(x.div(TANK.neck).pow(2).mul(TANK.rise)).sub(p.y);  // how far below the neckline
+    const inside = arm.min(scoop), cloth = uniform(new THREE.Color(ch.tee.color));
+    const trimmed = cloth.mul(mix(0.8, 1, smoothstep(TANK.trim - 0.002, TANK.trim, inside)));
+    m.colorNode = mix(uniform(skin), trimmed, smoothstep(-0.001, 0.001, inside));
+    o.material = m;
+  });
+}
+
+// ---------- muscles ----------
+// `muscle` fills out the shoulders, upper arms, forearms and chest of the T-pose. The waist, hands and legs stay as they are.
+const MUSCLE = { arm: [[0.150, 0.035, 0.26], [0.225, 0.045, 0.38], [0.335, 0.045, 0.17]],      // distance from the middle, spread, how much thicker
+  chest: { y: 0.735, spread: 0.065, wide: 0.13 }, pec: { x: 0.052, y: 0.738, rx: 0.056, ry: 0.044, out: 0.011 }, armsOut: 7 };
+function addMuscle(ch) {
+  let shirt = null; ch.gltf.scene.traverse(o => { if (o.isSkinnedMesh && o.material.name === 'mii_shirt') shirt = o; });
+  if (!shirt) return;
+  const g = shirt.geometry, P = g.attributes.position, N = g.attributes.normal, { smoothstep } = THREE.MathUtils, bump = (v, at, w) => Math.exp(-(((v - at) / w) ** 2));
+  const box = new THREE.Box3(), v = new THREE.Vector3();
+  for (let i = 0; i < P.count; i++) { v.fromBufferAttribute(P, i); v.x = Math.abs(v.x); if (v.x > 0.3 && v.x < 0.4) box.expandByPoint(v); }   // plain forearm: the middle of the arm
+  const mid = box.getCenter(new THREE.Vector3()), M = MUSCLE, key = i => [P.getX(i), P.getY(i), P.getZ(i)].map(n => Math.round(n * 1e4)).join();
+  const keys = Array.from({ length: P.count }, (_, i) => key(i));                              // points split along texture seams share a place, and must share a normal
+  for (let i = 0; i < P.count; i++) {
+    v.fromBufferAttribute(P, i);
+    const x = Math.abs(v.x), arm = smoothstep(x, 0.115, 0.150), k = 1 + ch.muscle * arm * M.arm.reduce((a, [at, w, by]) => a + by * bump(x, at, w), 0);
+    const chest = ch.muscle * (1 - arm) * bump(v.y, M.chest.y, M.chest.spread);
+    const pec = v.z > 0 ? ch.muscle * (1 - arm) * M.pec.out * bump(x, M.pec.x, M.pec.rx) * bump(v.y, M.pec.y, M.pec.ry) : 0;
+    P.setXYZ(i, v.x * (1 + M.chest.wide * chest), mid.y + (v.y - mid.y) * k, mid.z + (v.z - mid.z) * k + pec);
+  }
+  P.needsUpdate = true;
+  const sum = new Map(), a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3(), at = j => (g.index ? g.index.getX(j) : j);
+  for (let t = 0, n = g.index ? g.index.count : P.count; t < n; t += 3) {
+    const f = [at(t), at(t + 1), at(t + 2)];
+    a.fromBufferAttribute(P, f[0]); b.fromBufferAttribute(P, f[1]).sub(a); c.fromBufferAttribute(P, f[2]).sub(a); b.cross(c);
+    for (const i of f) { if (!sum.has(keys[i])) sum.set(keys[i], new THREE.Vector3()); sum.get(keys[i]).add(b); }
+  }
+  for (let i = 0; i < P.count; i++) { const n = sum.get(keys[i]); if (n && n.lengthSq() > 0 && P.getY(i) > 0.52) { a.copy(n).normalize(); N.setXYZ(i, a.x, a.y, a.z); } }   // the hem keeps its own, to match the pants
+  N.needsUpdate = true;
+  hangWider(ch, M.armsOut * ch.muscle);                                                       // so the arms clear the wider chest
+}
+for (const ch of CHARS) if (ch.muscle) addMuscle(ch);
+
+// ---------- baseball caps ----------
+// A `cap` is worn backwards: the brim points behind him and the strap's opening sits on the forehead. It is built on the Mii's own head in the T-pose,
+// and the hair is pressed flat under it, easing back to its own shape below the edge.
+const HAT_TRICK = params.get('hat') !== '0';                                                    // ?hat=0 keeps the hat on his head: see HatTrick
+const CAP = { front: 1.405, back: 1.325, top: 1.672, z: -0.040, rx: 0.345, rz: 0.372,         // edge heights at the forehead and the nape, crown, middle and radii
+  full: 2.5, press: 0.95, flare: 2.6,                                                           // how square the crown is; how tight the hair sits, and how fast it widens below
+  part: { x: 0.032, lean: 0.48, fringe: 1.6, left: 0.180 },                                                           // where the parting leaves the edge, and how far it leans per metre up
+  hole: { w: 0.095, h: 0.085, strap: 0.026 }, brim: { spread: 0.98, length: 0.215, drop: 0.20, curl: 0.05, thick: 0.012 }, seam: 0.72 };
+function addCap(ch) {
+  const root = ch.gltf.scene, head = root.getObjectByName('head'), v = new THREE.Vector3();
+  root.updateMatrixWorld(true);
+  const edgeY = z => THREE.MathUtils.lerp(CAP.back, CAP.front, THREE.MathUtils.clamp((z - CAP.z + CAP.rz) / (2 * CAP.rz), 0, 1));
+  const ring = u => Math.pow(Math.max(1 - Math.pow(u, CAP.full), 0), 1 / CAP.full);              // crown radius at height u (0 = edge, 1 = top)
+  // 1) the hair: cut into small triangles so it can bend, then everything outside the cap is pulled in
+  root.getObjectByName('EXP_hair')?.traverse(o => {
+    if (!o.isMesh) return;
+    if (HAT_TRICK && ch.hatTrick) { const loose = o.clone(false); loose.name = 'hair_loose'; loose.visible = false; o.parent.add(loose); }   // his hair as it is without the cap
+    let g = o.geometry.toNonIndexed();
+    for (let pass = 0; pass < 2; pass++) {
+      const next = new THREE.BufferGeometry();
+      for (const [name, a] of Object.entries(g.attributes)) {
+        const n = a.itemSize, out = new Float32Array(a.count * n * 4), at = (i, c) => a.array[i * n + c];
+        for (let t = 0, w = 0; t < a.count; t += 3) for (const [i, j] of [[0, 0], [0, 1], [2, 0], [0, 1], [1, 1], [1, 2], [2, 0], [1, 2], [2, 2], [0, 1], [1, 2], [2, 0]])
+          for (let c = 0; c < n; c++) out[w++] = (at(t + i, c) + at(t + j, c)) / 2;
+        next.setAttribute(name, new THREE.BufferAttribute(out, n));
+      }
+      g = next;
+    }
+    const P = g.attributes.position, inv = o.matrixWorld.clone().invert();
+    for (let i = 0; i < P.count; i++) {
+      v.fromBufferAttribute(P, i).applyMatrix4(o.matrixWorld);
+      const edge = edgeY(v.z), H = CAP.top - edge, h = v.y - edge;
+      if (h > 0) v.y = edge + H * 0.93 * (1 - Math.exp(-h / (H * 0.93)) * (1 - Math.min(h / H, 1) ** 4));
+      const limit = h > 0 ? CAP.press * ring((v.y - edge) / H) : CAP.press - h * CAP.flare;
+      const out = Math.hypot(v.x / CAP.rx, (v.z - CAP.z) / CAP.rz);
+      if (out > limit) { v.x *= limit / out; v.z = CAP.z + (v.z - CAP.z) * limit / out; }
+      v.applyMatrix4(inv); P.setXYZ(i, v.x, v.y, v.z);
+    }
+    o.geometry = g;
+  });
+  // 2) the cap: crown, button and brim in one mesh. `hole` measures from the middle of the opening, `seam` darkens the panel joins
+  const pos = [], cols = [], hole = [], index = [];
+  const point = (x, y, z, shade = 1, far = 9) => { pos.push(x, y, z); cols.push(shade, shade, shade); hole.push(far); return pos.length / 3 - 1; };
+  const quad = (a, b, c, d) => index.push(a, b, c, b, d, c);
+  const SIDES = 192, ROWS = 32;
+  for (let r = 0; r <= ROWS; r++) for (let c = 0; c <= SIDES; c++) {
+    const t = c / SIDES * Math.PI * 2, u = Math.sin(r / ROWS * Math.PI / 2), k = r === ROWS ? 0 : ring(u);
+    const z0 = CAP.z + CAP.rz * Math.cos(t), edge = edgeY(z0), up = u * (CAP.top - edge);
+    const x = CAP.rx * k * Math.sin(t), z = CAP.z + CAP.rz * k * Math.cos(t);
+    const far = Math.cos(t) > 0 ? Math.max(Math.hypot(x / CAP.hole.w, up / CAP.hole.h), up < CAP.hole.strap ? 9 : 0) : 9;
+    point(x, edge + up, z, c % (SIDES / 6) === 0 ? CAP.seam : 1, far);
+  }
+  for (let r = 0; r < ROWS; r++) for (let c = 0; c < SIDES; c++) { const a = r * (SIDES + 1) + c; quad(a, a + 1, a + SIDES + 1, a + SIDES + 2); }
+  const button = pos.length / 3;
+  for (let r = 0; r <= 6; r++) for (let c = 0; c <= 20; c++) {
+    const a = r / 6 * Math.PI / 2, t = c / 20 * Math.PI * 2; point(0.020 * Math.cos(a) * Math.sin(t), CAP.top - 0.003 + 0.014 * Math.sin(a), CAP.z + 0.020 * Math.cos(a) * Math.cos(t), 0.85);
+  }
+  for (let r = 0; r < 6; r++) for (let c = 0; c < 20; c++) { const a = button + r * 21 + c; quad(a, a + 1, a + 21, a + 22); }
+  const N = 48, M = 12, B = CAP.brim, sheet = [];
+  for (const under of [0, 1]) {
+    sheet.push(pos.length / 3);
+    for (let r = 0; r <= M; r++) for (let c = 0; c <= N; c++) {
+      const w = c / N * 2 - 1, t = Math.PI + w * B.spread, out = r / M * B.length * Math.sqrt(Math.max(1 - w ** 4, 0));
+      const x = (CAP.rx - 0.006) * Math.sin(t), z = CAP.z + (CAP.rz - 0.006) * Math.cos(t);
+      point(x * (1 + 0.25 * out), edgeY(z) + 0.012 - out * B.drop - B.curl * (x / CAP.rx) ** 2 * (out / B.length) - under * B.thick, z - out, under ? 0.6 : 1);
+    }
+  }
+  for (let r = 0; r < M; r++) for (let c = 0; c < N; c++) for (const under of [0, 1]) {
+    const a = sheet[under] + r * (N + 1) + c, b = a + N + 1;
+    if (under) quad(a, b, a + 1, b + 1); else quad(a, a + 1, b, b + 1);
+  }
+  for (let c = 0; c < N; c++) { const a = sheet[0] + M * (N + 1) + c, b = sheet[1] + M * (N + 1) + c; quad(a, a + 1, b, b + 1); }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('color', new THREE.Float32BufferAttribute(cols, 3));
+  g.setAttribute('hole', new THREE.Float32BufferAttribute(hole, 1));
+  g.setIndex(index); g.computeVertexNormals();
+  const m = new THREE.MeshStandardNodeMaterial({ name: 'mii_cap', color: ch.cap.color, roughness: 0.85, side: THREE.DoubleSide, vertexColors: true });
+  m.opacityNode = step(1, attribute('hole', 'float')); m.alphaTest = 0.5;
+  const cap = new THREE.Mesh(g, m);
+  cap.name = 'cap'; root.add(cap); cap.position.copy(root.worldToLocal(v.set(0, 0, 0))); root.updateMatrixWorld(true);
+  head.attach(cap);
+  // 3) hair under the opening: a hair-coloured shell just inside the crown carries his fringe on upwards, and stops at his parting (Ellen drew the
+  // line), so the forehead shows on the other side of it. A second piece does the same for the hair on his left, clear of the opening
+  let hair = null; root.getObjectByName('EXP_hair')?.traverse(o => { if (o.isMesh) hair = o.material; });
+  if (!hair) return;
+  const shell = new THREE.BufferGeometry(), spots = [], faces = [], COLS = 32, LINES = 12;
+  for (const left of [false, true]) for (let r = 0, base = spots.length / 3; r <= LINES; r++) for (let c = 0; c <= COLS; c++) {
+    const u = r / LINES * 0.63 - 0.08, k = ring(Math.max(u, 0)) * 0.97, up = u * (CAP.top - CAP.front);
+    const to = Math.asin((CAP.part.x + (up > 0 ? CAP.part.lean : CAP.part.fringe) * up) / (CAP.rx * k)), from = Math.asin((CAP.part.left + Math.max(-up, 0)) / CAP.rx);
+    const t = left ? THREE.MathUtils.lerp(from, 1.5, c / COLS) : THREE.MathUtils.lerp(-1.5, to, c / COLS), edge = edgeY(CAP.z + CAP.rz * Math.cos(t));
+    spots.push(CAP.rx * k * Math.sin(t), edge + u * (CAP.top - edge), CAP.z + CAP.rz * k * Math.cos(t));
+    if (r < LINES && c < COLS) { const a = base + r * (COLS + 1) + c, b = a + COLS + 1; faces.push(a, a + 1, b, a + 1, b + 1, b); }
+  }
+  shell.setAttribute('position', new THREE.Float32BufferAttribute(spots, 3)); shell.setIndex(faces); shell.computeVertexNormals();
+  const under = new THREE.Mesh(shell, hair);
+  under.name = 'cap_hair'; cap.add(under);
+}
+for (const ch of CHARS) if (ch.cap) addCap(ch);
 
 // ---------- loose tees ----------
 // A `loose` tee is its own piece of cloth over the body: a boxy body and wide sleeves melted together, cut open at the neck, the sleeves and
@@ -562,19 +737,7 @@ function addLooseTee(ch) {
   if (ch.tee.wristband) under.colorNode = mix(under.colorNode, uniform(new THREE.Color(ch.tee.wristband)), step(LOOSE.band[0], px.negate()).mul(step(px.negate(), LOOSE.band[1])));   // his right is -x
   shirt.material = under;
   shirt.parent.add(tee); tee.bind(shirt.skeleton, shirt.bindMatrix);
-  // hang the arms a little wider in the idle and the walk; the dances keep every arm where the mocap has it
-  const root = ch.gltf.scene, q = new THREE.Quaternion(), forward = new THREE.Vector3(0, 0, 1);
-  root.updateMatrixWorld(true);
-  for (const [s, dir] of [['L', 1], ['R', -1]]) {
-    const parent = root.getObjectByName('bicep' + s).parent.getWorldQuaternion(new THREE.Quaternion());
-    const out = parent.clone().invert().multiply(new THREE.Quaternion().setFromAxisAngle(forward, dir * THREE.MathUtils.degToRad(LOOSE.armsOut))).multiply(parent);
-    for (const clip of ch.gltf.animations) {
-      const t = !ch.danceNames.includes(clip.name) && clip.tracks.find(x => x.name === `bicep${s}.quaternion`);
-      if (!t) continue;
-      t.values = t.values.slice();
-      for (let i = 0; i < t.values.length; i += 4) q.fromArray(t.values, i).premultiply(out).toArray(t.values, i);
-    }
-  }
+  hangWider(ch, LOOSE.armsOut);
 }
 for (const ch of CHARS) if (ch.tee?.loose) addLooseTee(ch);
 
@@ -597,6 +760,15 @@ const STRAIGHT = [ // the same for `shape: 'straight'`: loose all the way down w
   [0.170, 0.081, 0.000, 0.071, 0.090, 0.002],
   [0.122, 0.080, -0.016, 0.065, 0.088, 0.001],
 ];
+const SWEATS = [   // and for `shape: 'sweats'`: wide the whole way, bunching up on top of the shoe
+  [0.492, 0.046, 0.001, 0.091, 0.104, 0],
+  [0.450, 0.052, 0.001, 0.098, 0.107, 0.001],
+  [0.360, 0.068, 0.003, 0.095, 0.103, 0.002],
+  [0.250, 0.079, 0.006, 0.094, 0.103, 0.003],
+  [0.150, 0.081, -0.004, 0.092, 0.106, 0.004],
+  [0.090, 0.079, -0.014, 0.080, 0.106, 0.003],
+  [0.066, 0.079, -0.014, 0.068, 0.098, 0.002],
+];
 const SOCK_TOP = 0.15;                             // hidden inside the pants
 // three slanted stripes on both sides of the shoe and a heel tab, all in T-pose metres (the toe points to +z)
 const SHOE = { first: -0.046, gap: 0.027, width: 0.015, slant: -0.6, low: 0.022, high: 0.070, heelZ: -0.098, heelY: 0.058 };
@@ -605,7 +777,7 @@ function addBaggyPants(ch) {
   let legs = null; ch.gltf.scene.traverse(o => { if (o.isSkinnedMesh && o.material.name === 'mii_pants') legs = o; });
   if (!legs) return;
   const { position: P, skinIndex: J, skinWeight: W } = legs.geometry.attributes;
-  const cut = ch.pants.shape === 'straight' ? STRAIGHT : BAGGY;
+  const cut = { straight: STRAIGHT, sweats: SWEATS }[ch.pants.shape] ?? BAGGY;
   const shape = new THREE.CubicInterpolant(cut.map(b => -b[0]), cut.flatMap(b => b.slice(1)), 5, new Float32Array(5));
   const pos = [], joints = [], weights = [], index = [];
   const v = new THREE.Vector3();
@@ -660,7 +832,7 @@ function addBaggyPants(ch) {
     const along = p.z.add(p.y.mul(SHOE.slant)), side = step(0.45, normalGeometry.x.abs()).mul(within(p.y, SHOE.low, SHOE.high));
     let white = step(p.z, SHOE.heelZ).mul(within(p.y, SHOE.heelY, SHOE_TOP - 0.006));
     for (let i = 0; i < 3; i++) white = white.max(side.mul(within(along, SHOE.first + i * SHOE.gap, SHOE.first + i * SHOE.gap + SHOE.width)));
-    const shoe = mix(tint(ch.pants.shoes.color), tint(ch.pants.shoes.stripes), white);
+    const shoe = mix(tint(ch.pants.shoes.color), tint(ch.pants.shoes.stripes ?? ch.pants.shoes.color), white);
     under.colorNode = mix(mix(shoe, tint(0x0a0a0b), step(SHOE_TOP, p.y)), uniform(cloth.material.color), step(SOCK_TOP, p.y));
   }
   legs.material = under;
@@ -689,6 +861,7 @@ const EYES = {
   // wing: the second lash at the outer corner
   dylan: { lash: { width: 39, open: [66, 292, 225, 106, 338, 291], shut: [66, 300, 202, 362, 338, 296] },
     wing: { width: 27, open: [285, 192, 335, 205, 379, 256], shut: [300, 314, 345, 305, 384, 278] } },
+  killab: { ring: [235, 257, 142, 115, 32], lash: { width: 44, open: [104, 220, 235, 100, 366, 220], shut: [104, 268, 235, 400, 366, 268] } },
   ro: { iris: [201, 262, 70], lash: { width: 32, open: [76, 301, 258, 15, 351, 306], shut: [76, 300, 214, 360, 351, 304] } },
 };
 EYES.ro2 = EYES.ro;
@@ -1067,7 +1240,7 @@ function postureFix(clip) {
         if (d < 0 && w > 0) { fh.divideScalar(h); ax = side.crossVectors(UP, fh).normalize().clone(); ang = footFix * d * w; }
         fixBone(i, n, fi, ang, ax);
       } else if (i.name === 'spine001') fixBone(i, n, fi, ctx.keepLean ? 0 : -leanFix * Math.max(lt, 0), lat);
-      else fixBone(i, n, fi, -leanFix * Math.max(lh - lt, 0), lat);
+      else fixBone(i, n, fi, ctx.keepLean === 'all' ? 0 : -leanFix * Math.max(lh - lt, 0), lat);
     });
     f.set(0, 0, 0);
   }
@@ -1208,13 +1381,14 @@ const _q = new THREE.Quaternion();
 const angleDiff = (a, b) => Math.atan2(Math.sin(b - a), Math.cos(b - a));
 
 // one step of a walk toward `target`; w = { pos, yaw }. Returns how squarely she faces the way she's going (0..1).
-function stepWalk(w, target, gentle, pace, dt) {
+function stepWalk(w, target, gentle, pace, dt, arc = false) {
   const dx = target.x - w.pos.x, dz = target.z - w.pos.z, dist = Math.hypot(dx, dz);
   const want = Math.atan2(dx, dz);              // the model faces +Z
   const diff = angleDiff(w.yaw, want);
   w.yaw += Math.sign(diff) * Math.min(Math.abs(diff), (gentle ? TURN_SPEED * 0.3 : TURN_SPEED) * dt);
   // walk only once mostly facing the target
   const align = Math.max(gentle ? 0.6 : 0, Math.cos(angleDiff(w.yaw, want)));   // gentle walks keep moving while they turn
+  if (arc) { w.pos.x += Math.sin(w.yaw) * WALK_SPEED * pace * dt; w.pos.z += Math.cos(w.yaw) * WALK_SPEED * pace * dt; return 1; }   // keep striding forward and curve round to the target
   const move = Math.min(dist, WALK_SPEED * pace * dt * align * align);
   w.pos.x += dx / dist * move; w.pos.z += dz / dist * move;
   return align;
@@ -1289,6 +1463,101 @@ function findRoute(d, to, claims, loose) {
   return { stops, off };
 }
 
+// ---------- the hat trick ----------
+// In Killab's video the cap falls off in the floor move, lies there, gets scooped up by his right foot, flies over his head and is caught in his
+// left hand; he ends with it in his right. Times are mocap frames, read off the video; places are the Mii's own metres, facing +z.
+// `size`: the cap is as big as a Mii's head, so it shrinks a little while it's off, or it would hide his legs and his face.
+const HAT = { off: 296.5, land: 306, scoop: 340, hooked: 343, fly: 350, caught: 373, pass: 429, passed: 432, size: 0.72, peak: 1.72,
+  floor: { at: [0.60, 0.225, 0.46], crown: [0.93, -0.12, 0.10], brim: [0, 1, 0] },
+  // how it turns in the air: [frame, where the crown points, where the brim points]. The toes flick the brim down, right and up again, and the open side comes round to the camera
+  tumble: [[351.5, [-0.35, 0.94, -0.1], [-0.94, -0.35, 0]], [353.5, [-0.93, 0.35, -0.2], [-0.35, -0.93, 0]], [356, [-0.80, -0.35, -0.50], [0.55, -0.83, 0]], [359, [-0.30, -0.20, -0.93], [1, 0, 0]], [362, [-0.12, -0.15, -0.98], [0.72, 0.70, 0]], [367, [0.05, -0.12, -0.99], [0, 1, 0]]],
+  raise: { from: 414, up: 418, to: 428, down: 431, along: [-0.84, 0.50, 0.30], crown: [-0.55, -0.50, 0.65] },   // both hands on it, held up beside his face
+  toe: 0.13, grip: [0, 1.29, -0.50], fist: 0.05, back: 0.8, hop: 0.55, room: 0.50 };                      // toe: ankle to where it hooks; back: seconds from hand to head after the dance; room: how far its middle stays from the middle of his head
+class HatTrick {
+  constructor(dancer) {
+    const get = n => dancer.model.getObjectByName(n);
+    this.d = dancer; this.cap = get('cap'); this.head = get('head'); this.foot = get('footR'); this.hands = [get('handL'), get('handR')];
+    this.hair = get('EXP_hair'); this.loose = get('hair_loose');
+    this.rest = this.cap.matrix.clone(); this.cap.matrixAutoUpdate = false;
+    this.mid = new THREE.Vector3(0, CAP.front + 0.10, CAP.z);                                 // the cap's middle, which it turns around
+    this.from = null; this.t = 0;
+  }
+  // a pose is { p: the cap's middle, q: its turn, s: its size }, in the model's space
+  pose(m) { const o = { p: this.mid.clone().applyMatrix4(m), q: new THREE.Quaternion(), s: 1 }; m.decompose(new THREE.Vector3(), o.q, _v); o.s = _v.x; return o; }
+  matrix(o) { return new THREE.Matrix4().compose(this.mid.clone().multiplyScalar(-o.s).applyQuaternion(o.q).add(o.p), o.q, _v.setScalar(o.s)); }
+  mix(a, b, u, v = u) { return { p: a.p.clone().lerp(b.p, u), q: a.q.clone().slerp(b.q, v), s: THREE.MathUtils.lerp(a.s, b.s, u) }; }
+  turn(crown, brim) {                                                                         // the crown points along `crown`, the brim as near `brim` as it can
+    const y = crown.clone().normalize(), z = brim.clone().addScaledVector(y, -brim.dot(y)).normalize().negate();
+    return new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(new THREE.Vector3().crossVectors(y, z), y, z));
+  }
+  bone(b) { return this.inv.clone().multiply(b.matrixWorld); }
+  axis(m, i) { return new THREE.Vector3().setFromMatrixColumn(m, i).normalize(); }
+  onHead() { return this.pose(this.bone(this.head).multiply(this.rest)); }
+  onFloor() { const f = HAT.floor, v = a => new THREE.Vector3(...a); return { p: v(f.at), q: this.turn(v(f.crown), v(f.brim)), s: HAT.size }; }
+  onFoot() {                                                                                  // hanging off the toes, brim up his shin
+    const m = this.bone(this.foot), y = this.axis(m, 1), up = this.axis(m, 2);
+    return { p: new THREE.Vector3().setFromMatrixPosition(m).addScaledVector(y, HAT.toe), q: this.turn(y, up), s: HAT.size };
+  }
+  inHand(i, f) {                                                                               // held by the brim, the crown sticking out past the fist
+    const m = this.bone(this.hands[i]), y = this.axis(m, 1), q = this.turn(this.axis(m, 2), y.clone().negate()), R = HAT.raise, g = new THREE.Vector3(...HAT.grip);
+    q.slerp(this.turn(new THREE.Vector3(...R.crown), new THREE.Vector3(...R.along).negate()), ease((f - R.from) / (R.up - R.from)) * ease((R.down - f) / (R.down - R.to)));
+    const p = new THREE.Vector3().setFromMatrixPosition(m).addScaledVector(y, HAT.fist).sub(g.sub(this.mid).multiplyScalar(HAT.size).applyQuaternion(q));
+    return { p, q, s: HAT.size };
+  }
+  clear(o, k = 1) {
+    const c = new THREE.Vector3(0, 1.25, 0).applyMatrix4(this.bone(this.head).multiply(this.rest)), d = o.p.clone().sub(c), n = d.length();
+    if (n < HAT.room) o.p.addScaledVector(d.divideScalar(Math.max(n, 1e-3)), (HAT.room - n) * k);
+    return o;
+  }
+  // thrown from a to b with a constant pull downward, over `peak` metres
+  flight(a, b, u, peak) {
+    const o = this.mix(a, b, u), top = Math.max(peak, a.p.y, b.p.y) + 1e-3, up = Math.sqrt(top - a.p.y), down = Math.sqrt(top - b.p.y), k = u * (up + down) - up;
+    o.p.y = top - k * k;
+    return o;
+  }
+  at(f) {
+    const H = HAT, u = (a, b) => THREE.MathUtils.clamp((f - a) / (b - a), 0, 1), spin = (o, axis, a) => { o.q.premultiply(new THREE.Quaternion().setFromAxisAngle(axis, a)); return o; };
+    if (f < H.off) return null;
+    if (f < H.land) {                                                                         // slips off and drops; where he let go of it is remembered
+      this.drop ??= this.onHead();
+      const v = u(H.off, H.land), o = this.mix(this.drop, this.onFloor(), v, Math.min(v * 1.3, 1)), out = Math.sin(Math.PI * v ** 0.8);
+      o.p.x += 0.26 * out; o.p.z += 0.16 * out; o.p.y = THREE.MathUtils.lerp(this.drop.p.y, H.floor.at[1], v * v) + 0.08 * out;   // clear of his forehead
+      return o;
+    }
+    if (f < H.scoop) { const o = this.onFloor(), t = f - H.land; o.p.y += 0.035 * Math.abs(Math.sin(t * 0.7)) * Math.exp(-t * 0.35); return spin(o, new THREE.Vector3(0, 0, 1), 0.22 * Math.sin(t * 0.7) * Math.exp(-t * 0.25)); }
+    if (f < H.hooked) return this.mix(this.onFloor(), this.onFoot(), ease(u(H.scoop, H.hooked)));
+    if (f < H.fly) { this.kick = null; return this.onFoot(); }
+    if (f < H.caught) {
+      this.kick ??= this.onFoot();
+      const v = u(H.fly, H.caught), o = this.flight(this.kick, this.inHand(0, f), v, H.peak); o.p.z += 0.20 * Math.sin(Math.PI * v); o.p.x += 0.16 * Math.sin(Math.PI * v ** 0.7);   // round his head
+const T = [[H.fly, this.kick.q], ...H.tumble.map(([at, c, b]) => [at, this.turn(new THREE.Vector3(...c), new THREE.Vector3(...b))]), [H.caught, this.inHand(0, f).q]];
+      const n = T.findLastIndex(([at]) => f >= at); o.q.copy(T[n][1]).slerp(T[n + 1][1], (f - T[n][0]) / (T[n + 1][0] - T[n][0]));
+      return this.clear(o, ease(v * 6));
+    }
+    if (f < H.pass) return this.clear(this.inHand(0, f));
+    return f < H.passed ? this.mix(this.inHand(0, f), this.inHand(1, f), ease(u(H.pass, H.passed))) : this.inHand(1, f);
+  }
+  update(dt) {
+    const d = this.d, f = d.state === 'dance' ? d.actions.dance.time * 30 + 1 : d.state === 'scrub' ? scrub.frame + 1 : null;
+    d.root.updateWorldMatrix(true, true); this.inv = d.model.matrixWorld.clone().invert();
+    let o = null, on = false;                                                                 // on: low enough to press the hair flat again
+    if (f !== null) {
+      if (f < HAT.off) this.drop = null;
+      if (f < HAT.fly) this.kick = null;
+      o = this.at(f); this.held = f >= HAT.passed; this.last = o; this.t = 0;
+    } else if (this.last) {                                                                   // the dance is over: flip it back onto his head
+      const u = (this.t += dt) / HAT.back;
+      if (u < 1) {
+        const from = this.held ? this.inHand(1, 999) : this.last, to = this.onHead(); o = this.flight(from, to, ease(u), to.p.y + HAT.hop);
+        o.s = THREE.MathUtils.lerp(from.s, 1, ease(u)); o.q.premultiply(new THREE.Quaternion().setFromAxisAngle(this.axis(this.bone(this.head), 0), 2 * Math.PI * ease(u / 0.65))); this.clear(o, ease((0.7 - u) / 0.15)); on = u > 0.88;
+      } else this.last = null;
+    }
+    this.cap.matrix.copy(o ? this.bone(this.head).invert().multiply(this.matrix(o)) : this.rest); this.cap.matrixWorldNeedsUpdate = true;
+    this.loose.visible = !!o && !on; this.hair.traverse(h => { if (h.isMesh && h !== this.loose) h.visible = !o || on; });
+    this.cap.getObjectByName('cap_hair').visible = !o || on;
+  }
+}
+
 class Dancer {
   constructor({ position, char, danceClip = 'dance_1' }) {
     this.char = char;
@@ -1314,6 +1583,7 @@ class Dancer {
     });
     this.blinker = char.lids ? new Blinker(this.model, char.lids) : null;
     this.smiler = char.smiles ? new Smiler(this.model, char.smiles, SMILES[char.id].grins) : null;
+    this.hat = HAT_TRICK && char.hatTrick ? new HatTrick(this) : null;
     this.mixer = new THREE.AnimationMixer(this.model);
     this.actions = {
       idle: this.mixer.clipAction(clips.idle),
@@ -1354,10 +1624,12 @@ class Dancer {
   }
   mocapFrame() {                              // the mocap frame on show, or null when not dancing
     if (this.state === 'scrub') return scrub.frame;
-    return this.state === 'dance' ? this.char.tune.startFrame + (this.actions.dance.time - this.introT()) * 30 : null;
+    return this.state === 'dance' ? this.char.tune.startFrame + (this.actions.dance.time - this.runUp()) * 30 : null;
   }
-  introT() { return introOf(this.char.tune); }                                  // seconds of unsynced mocap run-up before this character's synced start
-  danceEnd() { return this.danceStart + (loopDance ? Infinity : (this.danceDur - this.introT()) / this.rate()); }   // music time when the choreography is over
+  runUp() { return introOf(this.char.tune); }                                   // seconds of mocap before this character's synced start
+  introRate() { return this.char.introSync ? this.rate() : 1; }                 // the run-up plays at the mocap's own speed, or at the song's tempo with `introSync`
+  introT() { return this.runUp() / this.introRate(); }                          // how long the run-up takes on the floor
+  danceEnd() { return this.danceStart + (loopDance ? Infinity : (this.danceDur - this.runUp()) / this.rate()); }   // music time when the choreography is over
   curtain(start) { return start - this.introT() - ENTER_TIME; }                 // music time to be on the spot for a dance whose synced start is `start`
   rate() { return speed * this.char.tune.beatFrames / MOCAP_BEAT_FRAMES; }      // playback rate: the song's tempo fit, scaled for this character's own mocap beat
   get room() { return this.char.rooms[this.danceName]; }
@@ -1492,6 +1764,7 @@ class Dancer {
   }
   setState(next, fade = FADE, soft = 0) {
     if (this.state === next) return;
+    if (soft && this.state === 'dance' && this.char.walkOff) this.stepOff();
     if (soft) this.snapshot(soft);
     if (this.state === 'dance') this.settling = { x: this.root.position.x, z: this.root.position.z, t: RETURN_TIME + MAX_STAGGER };
     if (next === 'idle' && this.state === 'dance') {          // back to the original standing pose
@@ -1502,11 +1775,30 @@ class Dancer {
     if (prev && soft) prev.stop();                         // hard switch: stop the old action first
     cur.reset().setEffectiveWeight(1).setEffectiveTimeScale(next === 'dance' ? 0 : 1).play();
     if (prev && !soft) prev.crossFadeTo(cur, fade, false);
+    if (next === 'walk' && this.char.walkOff && prev === this.actions.dance) { cur.time = this.strideAt(); this.arc = true; }
     this.state = next;
+  }
+  // a `walkOff` dance ends walking away from its spot. Leave him where his body is, rather than letting the hips slide back to where he started
+  stepOff() {
+    const hip = this.model.getObjectByName('hip'), idle = this.char.clipsByName.stand.tracks.find(t => t.name === 'hip.position').values, d = new THREE.Vector3(hip.position.x - idle[0], 0, hip.position.z - idle[2]);
+    hip.position.x -= d.x; hip.position.z -= d.z;
+    hip.parent.getWorldQuaternion(_q); d.applyQuaternion(_q);
+    this.root.position.x += d.x; this.root.position.z += d.z;
+  }
+  // the moment of the walk cycle whose legs are closest to the remembered pose, so the next step carries on from the last one
+  strideAt() {
+    const clip = this.actions.walk.getClip(), legs = SIDES.flatMap(s => ['thigh', 'calf'].map(b => [clip.tracks.find(t => t.name === `${b}${s}.quaternion`), this.bones.find(o => o.bone.name === b + s)])).filter(([t, b]) => t && b);
+    let best = 0, near = Infinity;
+    const at = legs.map(([t]) => t.createInterpolant());
+    for (let time = 0; time < clip.duration; time += 1 / 60) {
+      const off = legs.reduce((sum, [, b], i) => sum + b.q.angleTo(_q.fromArray(at[i].evaluate(time))) ** 2, 0);
+      if (off < near) { near = off; best = time; }
+    }
+    return best;
   }
   walkTo(point, soft = 0) {
     this.target = point.clone().setY(0); this.route = []; this.path = []; this.wish = null;
-    this.faceYaw = null; this.waitUntil = null; this.gentle = false; this.slot = null;
+    this.faceYaw = null; this.waitUntil = null; this.gentle = false; this.slot = null; this.arc = false;
     this.setState('walk', FADE, soft);
   }
   goHome(soft = 0) {          // back to her place in the ring, then face the middle
@@ -1539,12 +1831,12 @@ class Dancer {
   update(dt) {
     this.blinker?.update(dt);
     const beat = ringBeat();
-    if (this.state === 'idle' && Math.abs(beat - this.lastBeat - dt / BEAT) > 0.25) this.snapshot(RING_FADE);   // the music jumped (new song, new tempo): ease over to the new count
+    if (this.state === 'idle' && Math.abs(beat - this.lastBeat - dt / BEAT) > 0.25) this.snapshot(RING_FADE);   // the music jumped (new tempo): ease over to the new count
     this.lastBeat = beat;
     if (this.waitUntil !== null && (musicTime() >= this.waitUntil || musicTime() < this.waitUntil - 2 * BAR)) { this.waitUntil = null; this.setState('dance', FADE, ENTER_TIME); }
     if (this.state === 'scrub') this.actions.scrub.time = scrub.frame / 30;
     if (this.state === 'dance') {
-      const S = this.introT(), spd = this.rate();
+      const S = this.runUp(), spd = this.rate();
       const loop = (this.danceDur - S) / spd;   // real seconds from the synced start to the end of the clip
       const el = musicTime() - this.danceStart;   // 0 = the synced start; negative = the run-up before it
       if (loopDance) {
@@ -1557,8 +1849,8 @@ class Dancer {
         else if (cypher.on) cypher.finished(this);            // back to the ring; the next dancer takes the middle
         else if (wander) this.wanderOff(); else this.setState('idle', FADE, RETURN_TIME);   // walk off, or settle back to idle
       } else {
-        // before the synced start: original mocap speed; from the synced start on: tempo-fitted speed
-        const tc = el < 0 ? S + Math.max(el, -S) : S + el * spd;
+        // before the synced start: original mocap speed (unless `introSync`); from the synced start on: tempo-fitted speed
+        const tc = el < 0 ? S + Math.max(el * this.introRate(), -S) : S + el * spd;
         this.actions.dance.time = Math.min(this.danceDur, Math.max(0, tc));
         this.danceFrac = Math.max(0, el) / loop;
       }
@@ -1600,7 +1892,8 @@ class Dancer {
         // on the way to a slot in the cypher: walk a little faster or slower to get there right on time
         const pace = this.slot === null ? 1 : THREE.MathUtils.clamp((dist - ARRIVE_DIST) / (WALK_SPEED * this.char.legs * Math.max(this.curtain(this.slot) - musicTime(), 0.01)), 0.8, 1.25);
         const w = { pos: this.root.position, yaw: this.yaw };
-        const align = stepWalk(w, this.target, this.gentle, this.char.legs * pace, dt);
+        const align = stepWalk(w, this.target, this.gentle, this.char.legs * pace, dt, this.arc);
+        if (Math.abs(angleDiff(w.yaw, Math.atan2(this.target.x - w.pos.x, this.target.z - w.pos.z))) < 0.1) this.arc = false;
         this.yaw = w.yaw;
         this.actions.walk.timeScale = (0.4 + 0.6 * align) * pace;
       }
@@ -1610,6 +1903,7 @@ class Dancer {
     }
     this.root.rotation.y = this.yaw;
     this.ringMoves(dt);
+    this.hat?.update(dt);
   }
 }
 
@@ -1624,6 +1918,7 @@ for (let i = 0; i < DANCER_COUNT; i++) {
 }
 // the cypher: dancers ring the floor; one at a time takes the middle for a full dance, then rejoins the ring.
 // Dances can only start on an eight-count, so the next dancer stays in the ring until it's time to go, and walks in to arrive right on their start.
+const WALK_OFF_TIME = 2;            // extra seconds for a `walkOff` dancer, who curves round in front of the middle before leaving
 const CLEAR_TIME = 2.5;             // seconds between the end of a dance and the next dancer reaching the middle, so the two pass each other with room
 const cypher = {
   on: CYPHER, order: [], idx: -1, current: null,
@@ -1636,7 +1931,7 @@ const cypher = {
   stop() { this.on = false; this.current = this.next = this.plan = null; for (const d of dancers) { d.mission = null; d.slot = null; } },
   tick() {
     if (!this.on || this.next || (this.current && this.current.state !== 'dance')) return;
-    const now = musicTime(), free = this.current ? this.current.danceEnd() : -Infinity;      // when the middle is free
+    const now = musicTime(), free = this.current ? this.current.danceEnd() + (this.current.char.walkOff ? WALK_OFF_TIME : 0) : -Infinity;      // when the middle is free
     if (free === Infinity) return;
     let i = this.idx, d = null;
     for (let k = 1; k <= this.order.length && !d; k++) {                                     // next in line who is standing in the ring
@@ -1846,7 +2141,7 @@ const clock = new THREE.Clock();
 let fpsAcc = 0, fpsN = 0;
 renderer.setAnimationLoop(() => {
   const dt = Math.min(clock.getDelta(), 0.05);
-  if (audio.paused) virtualT += dt;
+  if (audio.paused) virtualT += dt; else virtualT = musicTime();      // kept up to date, so the clock never jumps when the audio stops at the end of the song
   controls.update();
   syncUI.tick();
   cypher.tick();
@@ -1876,11 +2171,16 @@ renderer.setAnimationLoop(() => {
 const musicBtn = document.getElementById('music');
 musicBtn.addEventListener('click', async () => {
   if (audio.paused) {
-    audio.currentTime = virtualT % (audio.duration || 150);   // continue from the current beat position
+    loopBase = Math.floor(virtualT / songLength()) * songLength();
+    audio.currentTime = virtualT - loopBase;                  // continue from the current beat position
     try { await audio.play(); musicBtn.textContent = '♪ Pause music'; } catch (e) { console.warn(e); }
   } else {
-    virtualT = audio.currentTime; audio.pause(); musicBtn.textContent = '♪ Play music';
+    virtualT = musicTime(); audio.pause(); musicBtn.textContent = '♪ Play music';
   }
+});
+audio.addEventListener('ended', () => {                       // loop the song
+  virtualT = loopBase += songLength(); audio.currentTime = 0;
+  audio.play().catch(e => { console.warn(e); musicBtn.textContent = '♪ Play music'; });
 });
 addEventListener('keydown', e => { if (e.code === 'Space') { e.preventDefault(); musicBtn.click(); } });
 // pause the music when the tab/pane is hidden or closed
@@ -1888,9 +2188,9 @@ const pauseMusic = () => { if (!audio.paused) musicBtn.click(); };
 document.addEventListener('visibilitychange', () => { if (document.hidden) pauseMusic(); });
 addEventListener('pagehide', pauseMusic);
 
-// ---------- radio: next song ----------
+// ---------- now playing, tempo ----------
 const nowEl = document.getElementById('nowPlaying');
-const showSong = () => { nowEl.textContent = `♪ ${SONGS[songIdx].title} · ${+BPM.toFixed(1)} BPM · dance at ${(speed * 100).toFixed(0)}% speed`; };
+const showSong = () => { nowEl.textContent = `♪ ${SONG.title} · ${+BPM.toFixed(1)} BPM · dance at ${(speed * 100).toFixed(0)}% speed`; };
 // dancers re-plan on a changed clock: anyone mid-dance walks off (or settles) and re-syncs; anyone waiting gets a fresh start
 function replanDancers() {
   if (group.on) { group.replan(); return; }
@@ -1902,39 +2202,21 @@ function replanDancers() {
 }
 // change this song's tempo (and optionally where the beats fall); the dance speed follows
 function setTempo(bpm, offset) {
+  virtualT = musicTime() - loopBase; loopBase = 0;        // the beat grid is measured from the start of the song
   BPM = Math.min(Math.max(bpm, 40), 240); BEAT = 60 / BPM; BAR = BEAT * 4; EIGHT = BEAT * 8;
   if (offset !== undefined) DETECTED_OFFSET = offset;
   speed = autoSpeed(); lastBeat = null;
   replanDancers(); refreshLabels(); showSong();
 }
-function applySong(i, forcePlay = false) {
-  const wasPlaying = !audio.paused || forcePlay;
-  songTune[SONGS[songIdx].id] = tuneNow();                 // remember the tune of the song we're leaving
-  songIdx = i;
-  const sg = SONGS[i], t = songTune[sg.id];
-  BPM = t.bpm ?? sg.bpm; DETECTED_OFFSET = t.offset ?? sg.offset; BEAT = 60 / BPM; BAR = BEAT * 4; EIGHT = BEAT * 8;
-  beatShift = t.beatShift ?? 0; phrase = t.phrase ?? 0; nudgeMs = t.nudgeMs ?? 0; leadBeats = t.lead ?? 0.5;
-  speed = t.speed ?? autoSpeed();                          // dance tempo adapts to the new song
-  audio.pause(); audio.src = './assets/' + sg.file; audio.load();
-  virtualT = 0; lastBeat = null;
-  replanDancers();
-  refreshLabels(); showSong();
-  if (wasPlaying) audio.play().then(() => { musicBtn.textContent = '♪ Pause music'; }).catch(e => { console.warn(e); musicBtn.textContent = '♪ Play music'; });
-  else musicBtn.textContent = '♪ Play music';
-}
-const nextSong = (forcePlay = false) => applySong((songIdx + 1) % SONGS.length, forcePlay);
-document.getElementById('next').addEventListener('click', () => nextSong());
-audio.addEventListener('ended', () => nextSong(true));
-addEventListener('keydown', e => { if (e.code === 'KeyN' && !e.metaKey && !e.ctrlKey) nextSong(); });
 
 // ---------- sync tools panel ----------
 const $ = id => document.getElementById(id);
 const rawLast = () => Math.round(A.clipsByName[A.danceNames[0]].duration * 30) + 1;
 const tuneNow = () => ({ bpm: +BPM.toFixed(3), offset: +DETECTED_OFFSET.toFixed(4), beatShift, phrase, nudgeMs, lead: leadBeats, speed: +speed.toFixed(5) });
-const songsObj = () => ({ ...songTune, [SONGS[songIdx].id]: tuneNow() });
+const songsObj = () => ({ [SONG.id]: tuneNow() });
 const charsObj = () => { storeTune(A); return Object.fromEntries(CHARS.map(c => [c.id, { ...c.tune }])); };
 const common = () => { const e = charsObj().ellen ?? Object.values(charsObj())[0]; return { startFrame: e.startFrame, endFrame: e.endFrame, syncEnd: e.syncEnd, introFrom: e.introFrom, chars: charsObj() }; };   // top-level frames stay Ellen's, for older readers
-const save = () => localStorage.setItem('miiSync2', JSON.stringify({ ...common(), loop: loopDance, intro, wander, song: SONGS[songIdx].id, songs: songsObj(), footFix, leanFix, travel }));
+const save = () => localStorage.setItem('miiSync2', JSON.stringify({ ...common(), loop: loopDance, intro, wander, song: SONG.id, songs: songsObj(), footFix, leanFix, travel }));
 function rebuildDances(all = false) {    // all: a setting every character shares changed (posture, travel...)
   const targets = all ? CHARS : [A];
   for (const ch of targets) withChar(ch, () => { for (const n of ch.danceNames) ch.clips[n] = buildDance(n); });
@@ -2067,7 +2349,7 @@ window.dancers = dancers; window.THREE_ = THREE; window.cypher = cypher; // debu
 // ---------- tap tempo: tap along with the music to set this song's BPM and where the beats fall ----------
 let taps = [], tapResult = null;
 function tapBeat() {
-  const t = musicTime(), last = taps[taps.length - 1];
+  const t = musicTime() - loopBase, last = taps[taps.length - 1];
   if (last !== undefined && (t - last > 2.0 || t < last)) taps = [];
   taps.push(t); tapResult = null;
   if (taps.length >= 4) {
@@ -2093,7 +2375,7 @@ $('tapApply').addEventListener('click', () => {
 $('bpmIn').addEventListener('change', e => { const v = parseFloat(e.target.value); if (v > 0) setTempo(v); });
 
 // ---------- copy settings (to paste into settings.json) ----------
-const settingsObj = () => ({ ...common(), loop: loopDance, intro, wander, song: SONGS[songIdx].id, songs: songsObj(), footFix, leanFix, travel, cam: camState() });
+const settingsObj = () => ({ ...common(), loop: loopDance, intro, wander, song: SONG.id, songs: songsObj(), footFix, leanFix, travel, cam: camState() });
 $('copySettings').addEventListener('click', async () => {
   const out = JSON.stringify(settingsObj(), null, 2);
   $('settingsOut').value = out; $('settingsOut').style.display = 'block';
