@@ -78,7 +78,7 @@ frames = [{n: Rz @ v for n, v in w.items()} for w in frames]
 hips0 = frames[0]["Hips"].copy(); k = 0.431 / hips0.z      # Mii hip height / performer hip height
 bones = m.data.bones; rest = {b.name: b.matrix_local.copy() for b in bones}
 act = bpy.data.actions["baked mii animation"].copy(); act.name = "dance_1"; act.use_fake_user = True
-driven = {c[0] for c in chain} | {"COG"}
+driven = {c[0] for c in chain} | {"COG", "ctrl.torso"}       # ctrl.torso: the template's own animation sways it up to 14 degrees, on top of the mocap
 cons = [("neck", "IK"), ("head", "Copy Rotation"), ("forearm.L", "IK"), ("forearm.R", "IK"), ("hand.L", "Copy Rotation"), ("hand.R", "Copy Rotation"),
         ("calf.L", "IK"), ("calf.R", "IK"), ("foot.L", "Copy Rotation"), ("foot.R", "Copy Rotation")]
 for layer in act.layers:
@@ -90,6 +90,7 @@ for layer in act.layers:
                 if bn in driven or (any(bn == c[0] for c in cons) and '.influence' in fc.data_path): cb.fcurves.remove(fc)
 (m.animation_data or m.animation_data_create()).action = act
 for pb in m.pose.bones: pb.rotation_mode = 'QUATERNION'
+m.pose.bones["ctrl.torso"].matrix_basis.identity()
 twist_of = {"hip": "hip", "spine.001": "mid", "spine.002": "chest", "neck": "neck", "head": "neck"}
 sax = {}                                            # each bone's local left-right axis (the Mii's left is +X)
 for n in twist_of:
