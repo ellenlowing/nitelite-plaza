@@ -34,9 +34,9 @@ const CHAR_DEFS = [   // the lobby's characters: each has its own model, mocap d
   // (f - 1) / 30 s. The kick that opens an eight-count falls at 0.85 s (frame 26.5; the beat drops exactly one eight-count later), so that is his "1".
   // Our dances start 1.5 beats before the kick on the song's "1" (`lead`, plus SONG_ONE), which is before his take begins. So his synced start is one
   // eight-count in, at 141, and `introSync` plays the frames before it at the song's tempo too: he is on the beat from his first frame.
-  // The dance ends at 430, before the walk up to the camera. The joints were matched to the video (tools/blender/video_refine), so his head's lean is
+  // The dance runs to 457, a few steps into his walk up to the camera, and `walkOff` carries that walk on instead of pulling him back. The joints were matched to the video (tools/blender/video_refine), so his head's lean is
   // real as well as his torso's: keepLean 'all'.
-  { id: 'killab', file: 'killab.glb', label: 'Killab', height: 61.8 / 61, def: { startFrame: 141, endFrame: 430, syncEnd: 430, introFrom: 2, beatFrames: 17.664, rev: 2 }, introSync: true, keepLean: 'all',
+  { id: 'killab', file: 'killab.glb', label: 'Killab', height: 61.8 / 61, def: { startFrame: 141, endFrame: 457, syncEnd: 457, introFrom: 2, beatFrames: 17.664, rev: 3 }, introSync: true, walkOff: true, keepLean: 'all',
     // his outfit from Ellen's reference photos: purple baseball cap worn backwards, white tank top, loose grey sweats over black shoes
     cap: { color: 0x5c34a8 },
     muscle: 1,       // a slightly bigger build: 0 is the plain Mii body
@@ -1384,13 +1384,14 @@ const _q = new THREE.Quaternion();
 const angleDiff = (a, b) => Math.atan2(Math.sin(b - a), Math.cos(b - a));
 
 // one step of a walk toward `target`; w = { pos, yaw }. Returns how squarely she faces the way she's going (0..1).
-function stepWalk(w, target, gentle, pace, dt) {
+function stepWalk(w, target, gentle, pace, dt, arc = false) {
   const dx = target.x - w.pos.x, dz = target.z - w.pos.z, dist = Math.hypot(dx, dz);
   const want = Math.atan2(dx, dz);              // the model faces +Z
   const diff = angleDiff(w.yaw, want);
   w.yaw += Math.sign(diff) * Math.min(Math.abs(diff), (gentle ? TURN_SPEED * 0.3 : TURN_SPEED) * dt);
   // walk only once mostly facing the target
   const align = Math.max(gentle ? 0.6 : 0, Math.cos(angleDiff(w.yaw, want)));   // gentle walks keep moving while they turn
+  if (arc) { w.pos.x += Math.sin(w.yaw) * WALK_SPEED * pace * dt; w.pos.z += Math.cos(w.yaw) * WALK_SPEED * pace * dt; return 1; }   // keep striding forward and curve round to the target
   const move = Math.min(dist, WALK_SPEED * pace * dt * align * align);
   w.pos.x += dx / dist * move; w.pos.z += dz / dist * move;
   return align;
@@ -1669,6 +1670,7 @@ class Dancer {
   }
   setState(next, fade = FADE, soft = 0) {
     if (this.state === next) return;
+    if (soft && this.state === 'dance' && this.char.walkOff) this.stepOff();
     if (soft) this.snapshot(soft);
     if (this.state === 'dance') this.settling = { x: this.root.position.x, z: this.root.position.z, t: RETURN_TIME + MAX_STAGGER };
     if (next === 'idle' && this.state === 'dance') {          // back to the original standing pose
@@ -1679,11 +1681,30 @@ class Dancer {
     if (prev && soft) prev.stop();                         // hard switch: stop the old action first
     cur.reset().setEffectiveWeight(1).setEffectiveTimeScale(next === 'dance' ? 0 : 1).play();
     if (prev && !soft) prev.crossFadeTo(cur, fade, false);
+    if (next === 'walk' && this.char.walkOff && prev === this.actions.dance) { cur.time = this.strideAt(); this.arc = true; }
     this.state = next;
+  }
+  // a `walkOff` dance ends walking away from its spot. Leave him where his body is, rather than letting the hips slide back to where he started
+  stepOff() {
+    const hip = this.model.getObjectByName('hip'), idle = this.char.clipsByName.stand.tracks.find(t => t.name === 'hip.position').values, d = new THREE.Vector3(hip.position.x - idle[0], 0, hip.position.z - idle[2]);
+    hip.position.x -= d.x; hip.position.z -= d.z;
+    hip.parent.getWorldQuaternion(_q); d.applyQuaternion(_q);
+    this.root.position.x += d.x; this.root.position.z += d.z;
+  }
+  // the moment of the walk cycle whose legs are closest to the remembered pose, so the next step carries on from the last one
+  strideAt() {
+    const clip = this.actions.walk.getClip(), legs = SIDES.flatMap(s => ['thigh', 'calf'].map(b => [clip.tracks.find(t => t.name === `${b}${s}.quaternion`), this.bones.find(o => o.bone.name === b + s)])).filter(([t, b]) => t && b);
+    let best = 0, near = Infinity;
+    const at = legs.map(([t]) => t.createInterpolant());
+    for (let time = 0; time < clip.duration; time += 1 / 60) {
+      const off = legs.reduce((sum, [, b], i) => sum + b.q.angleTo(_q.fromArray(at[i].evaluate(time))) ** 2, 0);
+      if (off < near) { near = off; best = time; }
+    }
+    return best;
   }
   walkTo(point, soft = 0) {
     this.target = point.clone().setY(0); this.route = []; this.path = []; this.wish = null;
-    this.faceYaw = null; this.waitUntil = null; this.gentle = false; this.slot = null;
+    this.faceYaw = null; this.waitUntil = null; this.gentle = false; this.slot = null; this.arc = false;
     this.setState('walk', FADE, soft);
   }
   goHome(soft = 0) {          // back to her place in the ring, then face the middle
@@ -1772,7 +1793,8 @@ class Dancer {
         // on the way to a slot in the cypher: walk a little faster or slower to get there right on time
         const pace = this.slot === null ? 1 : THREE.MathUtils.clamp((dist - ARRIVE_DIST) / (WALK_SPEED * this.char.legs * Math.max(this.curtain(this.slot) - musicTime(), 0.01)), 0.8, 1.25);
         const w = { pos: this.root.position, yaw: this.yaw };
-        const align = stepWalk(w, this.target, this.gentle, this.char.legs * pace, dt);
+        const align = stepWalk(w, this.target, this.gentle, this.char.legs * pace, dt, this.arc);
+        if (Math.abs(angleDiff(w.yaw, Math.atan2(this.target.x - w.pos.x, this.target.z - w.pos.z))) < 0.1) this.arc = false;
         this.yaw = w.yaw;
         this.actions.walk.timeScale = (0.4 + 0.6 * align) * pace;
       }
@@ -1796,6 +1818,7 @@ for (let i = 0; i < DANCER_COUNT; i++) {
 }
 // the cypher: dancers ring the floor; one at a time takes the middle for a full dance, then rejoins the ring.
 // Dances can only start on an eight-count, so the next dancer stays in the ring until it's time to go, and walks in to arrive right on their start.
+const WALK_OFF_TIME = 2;            // extra seconds for a `walkOff` dancer, who curves round in front of the middle before leaving
 const CLEAR_TIME = 2.5;             // seconds between the end of a dance and the next dancer reaching the middle, so the two pass each other with room
 const cypher = {
   on: CYPHER, order: [], idx: -1, current: null,
@@ -1808,7 +1831,7 @@ const cypher = {
   stop() { this.on = false; this.current = this.next = this.plan = null; for (const d of dancers) { d.mission = null; d.slot = null; } },
   tick() {
     if (!this.on || this.next || (this.current && this.current.state !== 'dance')) return;
-    const now = musicTime(), free = this.current ? this.current.danceEnd() : -Infinity;      // when the middle is free
+    const now = musicTime(), free = this.current ? this.current.danceEnd() + (this.current.char.walkOff ? WALK_OFF_TIME : 0) : -Infinity;      // when the middle is free
     if (free === Infinity) return;
     let i = this.idx, d = null;
     for (let k = 1; k <= this.order.length && !d; k++) {                                     // next in line who is standing in the ring
