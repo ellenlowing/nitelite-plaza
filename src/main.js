@@ -11,7 +11,8 @@ const CHAR_DEFS = [   // the lobby's characters: each has its own model, mocap d
   { id: 'ellen', file: 'mii.glb', label: 'Ellen', def: { startFrame: 158, endFrame: 463, syncEnd: 463, introFrom: 8, beatFrames: 18.15 },
     // her own tee: brown, short sleeves, print on the chest (traced from her reference video)
     wrists: 25,      // her mocap holds both wrists bent about 45 degrees the whole time; straightenWrists() takes that out
-    tee: { color: 0x7a4a42, print: 'ellen-tee.png' } },
+    tee: { color: 0x7a4a42, print: 'ellen-tee.png' },
+    pants: { color: 0x3d3838 } },      // wide, floor-length charcoal pants
   // Jackie danced to Planet Bump (103 BPM) in the reference video: his own beat is 30*60/103 = 17.476 frames. The synced start is the
   // mocap frame (65) that lands half a beat before an eight-count "1" of that song (found by matching the video's audio to the track
   // and the video to the mocap by motion). He dances two eight-counts from there (to 345), then cools down to 402.
@@ -386,7 +387,6 @@ for (const ch of CHARS) ch.gltf.scene.traverse(o => {
   }
 });
 
-// ---------- blinking ----------
 // ---------- printed tees ----------
 // The body is one mesh whose shirt covers the arms and hands too, and its texture layout mirrors left and right, so a print can't use it.
 // A character with a `tee` is coloured by where each point sits in the T-pose instead: skin past the sleeve hems, and the print laid flat on
@@ -409,6 +409,77 @@ for (const ch of CHARS) {
   });
 }
 
+// ---------- baggy pants ----------
+// The Mii's own pants are skin-tight and one piece with the shoes. A character with `pants` gets a loose leg over each of them: an open tube
+// from the waist nearly to the floor, moved by the same bones as the leg inside it (no cloth simulation).
+const BAGGY = [    // T-pose metres, left leg: height, middle x, middle z, half width, half depth, fold depth
+  [0.492, 0.046, 0.001, 0.090, 0.102, 0],
+  [0.450, 0.052, 0.001, 0.098, 0.107, 0.001],
+  [0.360, 0.070, 0.003, 0.101, 0.106, 0.003],
+  [0.220, 0.082, 0.007, 0.106, 0.110, 0.005],
+  [0.030, 0.088, -0.010, 0.114, 0.118, 0.008],
+];
+const PANT_ROWS = 28, PANT_SIDES = 48;
+function addBaggyPants(ch) {
+  let legs = null; ch.gltf.scene.traverse(o => { if (o.isSkinnedMesh && o.material.name === 'mii_pants') legs = o; });
+  if (!legs) return;
+  const { position: P, skinIndex: J, skinWeight: W } = legs.geometry.attributes, bones = legs.skeleton.bones;
+  const boneAt = name => bones.findIndex(b => b.name === name);
+  const pos = [], joints = [], weights = [], index = [];
+  const v = new THREE.Vector3();
+  for (const side of [1, -1]) {
+    const foot = boneAt(side > 0 ? 'footL' : 'footR'), calf = boneAt(side > 0 ? 'calfL' : 'calfR'), base = pos.length / 3;
+    const inner = [];                                               // this leg's own skin, to copy the bone weights from
+    for (let i = 0; i < P.count; i++) { v.fromBufferAttribute(P, i); if (v.x * side >= -1e-4 && v.y > 0.1) inner.push([v.x * side, v.y, v.z, i]); }
+    let skin = [];                                                  // per point: bone -> weight
+    for (let r = 0; r <= PANT_ROWS; r++) {
+      const y = THREE.MathUtils.lerp(BAGGY[0][0], BAGGY[BAGGY.length - 1][0], r / PANT_ROWS);
+      const k = Math.max(BAGGY.findIndex(b => b[0] <= y + 1e-6), 1), a = BAGGY[k - 1], b = BAGGY[k], u = THREE.MathUtils.smoothstep((a[0] - y) / (a[0] - b[0]), 0, 1);
+      const [, cx, cz, rx, rz, fold] = a.map((x, i) => x + (b[i] - x) * u);
+      for (let c = 0; c < PANT_SIDES; c++) {
+        const t = c / PANT_SIDES * Math.PI * 2, f = 1 + fold / rx * (Math.cos(t * 7 + 0.6) + 0.5 * Math.cos(t * 11 + 2));
+        const x = cx + rx * f * Math.cos(t), z = cz + rz * f * Math.sin(t);
+        pos.push(x * side, y, z);
+        const nx = Math.max(cx + (x - cx) * 0.6, 0), nz = cz + (z - cz) * 0.6, ny = Math.max(y, 0.13);
+        let best = 0, near = Infinity;
+        for (const q of inner) { const d = (q[0] - nx) ** 2 + 4 * (q[1] - ny) ** 2 + (q[2] - nz) ** 2; if (d < near) { near = d; best = q[3]; } }
+        const w = new Map();
+        for (let i = 0; i < 4; i++) { let j = J.getComponent(best, i); const g = W.getComponent(best, i); if (j === foot) j = calf; if (g > 0) w.set(j, (w.get(j) ?? 0) + g); }
+        skin.push(w);
+      }
+    }
+    for (let pass = 0; pass < 4; pass++) skin = skin.map((_, i) => {        // soften the copied weights so the cloth bends in a curve
+      const r = Math.floor(i / PANT_SIDES), c = i % PANT_SIDES, w = new Map(), at = (rr, cc) => skin[Math.min(Math.max(rr, 0), PANT_ROWS) * PANT_SIDES + (cc + PANT_SIDES) % PANT_SIDES];
+      for (const n of [at(r, c), at(r - 1, c), at(r + 1, c), at(r, c - 1), at(r, c + 1)]) for (const [j, g] of n) w.set(j, (w.get(j) ?? 0) + g / 5);
+      return w;
+    });
+    for (const w of skin) {
+      const top = [...w].sort((a, b) => b[1] - a[1]).slice(0, 4), sum = top.reduce((a, x) => a + x[1], 0);
+      while (top.length < 4) top.push([0, 0]);
+      for (const [j, g] of top) { joints.push(j); weights.push(g / sum); }
+    }
+    for (let r = 0; r < PANT_ROWS; r++) for (let c = 0; c < PANT_SIDES; c++) {
+      const a = base + r * PANT_SIDES + c, b = base + r * PANT_SIDES + (c + 1) % PANT_SIDES, d = a + PANT_SIDES, e = b + PANT_SIDES;
+      if (side > 0) index.push(a, b, d, b, e, d); else index.push(a, d, b, b, d, e);
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(joints, 4));
+  g.setAttribute('skinWeight', new THREE.Float32BufferAttribute(weights, 4));
+  g.setIndex(index); g.computeVertexNormals();
+  const cloth = new THREE.SkinnedMesh(g, new THREE.MeshStandardMaterial({ name: 'mii_baggy_pants', color: ch.pants.color, roughness: 0.9, side: THREE.DoubleSide }));
+  cloth.name = 'baggy_pants';
+  cloth.position.copy(legs.position); cloth.quaternion.copy(legs.quaternion); cloth.scale.copy(legs.scale);
+  // the tight pants underneath take the cloth's colour, so they never show through at the waist; the shoes keep theirs
+  const under = new THREE.MeshStandardNodeMaterial({ name: 'mii_pants', roughness: 0.9, metalness: 0, side: legs.material.side });
+  under.colorNode = mix(uniform(legs.material.color), uniform(cloth.material.color), step(SHOE_TOP, positionGeometry.y));
+  legs.material = under;
+  legs.parent.add(cloth); cloth.bind(legs.skeleton, legs.bindMatrix);
+}
+for (const ch of CHARS) if (ch.pants) addBaggyPants(ch);
+
+// ---------- blinking ----------
 // Eyes are flat textures, so a blink swaps in frames with the lid lower. Frame 0 is the model's own texture; the others are drawn from
 // the measurements below: the lash line sweeps down over the eyeball and ends as a closed, downward curve.
 // Measured in each character's 512 px eye artwork, so re-measure when their eyes change. Lines are curves [x0, y0, bend x, bend y, x1, y1].
