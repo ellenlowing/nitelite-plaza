@@ -12,10 +12,9 @@
   #hud p { margin: 0; font-size: 13px; opacity: .85; }
   #status { position: fixed; right: 16px; top: 14px; color: #fff; font-size: 12px; opacity: .8; text-align: right; text-shadow: 0 1px 4px rgba(0,0,0,.45); pointer-events: none; }
   #music { position: fixed; left: 16px; bottom: 16px; padding: 10px 16px; border: 0; border-radius: 999px; background: #fff; color: #17324d; font: 600 14px inherit; cursor: pointer; box-shadow: 0 2px 10px rgba(0,0,0,.25); }
-  #next { position: fixed; left: 150px; bottom: 16px; padding: 10px 14px; border: 0; border-radius: 999px; background: #ffffffcc; color: #17324d; font: 600 14px inherit; cursor: pointer; box-shadow: 0 2px 10px rgba(0,0,0,.25); }
   #nowPlaying { position: fixed; left: 18px; bottom: 64px; color: #fff; font: 600 12px inherit; text-shadow: 0 1px 4px rgba(0,0,0,.5); pointer-events: none; }
-  #toolsBtn { position: fixed; left: 270px; bottom: 16px; padding: 10px 14px; border: 0; border-radius: 999px; background: #ffffffcc; color: #17324d; font: 600 14px inherit; cursor: pointer; box-shadow: 0 2px 10px rgba(0,0,0,.25); }
-  #cypherBtn { position: fixed; left: 380px; bottom: 16px; padding: 10px 14px; border: 0; border-radius: 999px; background: #ffffffcc; color: #17324d; font: 600 14px inherit; cursor: pointer; box-shadow: 0 2px 10px rgba(0,0,0,.25); }
+  #toolsBtn { position: fixed; left: 150px; bottom: 16px; padding: 10px 14px; border: 0; border-radius: 999px; background: #ffffffcc; color: #17324d; font: 600 14px inherit; cursor: pointer; box-shadow: 0 2px 10px rgba(0,0,0,.25); }
+  #cypherBtn { position: fixed; left: 260px; bottom: 16px; padding: 10px 14px; border: 0; border-radius: 999px; background: #ffffffcc; color: #17324d; font: 600 14px inherit; cursor: pointer; box-shadow: 0 2px 10px rgba(0,0,0,.25); }
   #labels { position: fixed; inset: 0; pointer-events: none; overflow: hidden; }
   .tag { position: absolute; left: 0; top: 0; padding: 3px 10px; border-radius: 999px; background: #0b1b2bb0; color: #fff; font: 600 12px inherit; white-space: nowrap; }
   .tag.on { background: #ffd23f; color: #3a2a00; }
@@ -46,7 +45,7 @@
 </script>
 </head>
 <body>
-<div id="hud"><h1>Mii Lobby</h1><p>Dance cypher: everyone rings the floor and takes a turn in the middle. Click a dancer to select them, click the floor to send them there. C toggles the cypher, N skips the song. Drag to orbit, scroll to zoom.</p></div>
+<div id="hud"><h1>Mii Lobby</h1><p>Dance cypher: everyone rings the floor and takes a turn in the middle. Click a dancer to select them, click the floor to send them there. C toggles the cypher. Drag to orbit, scroll to zoom.</p></div>
 <div id="status">loading…</div>
 <button id="cypherBtn">◎ Cypher</button>
 <div id="labels"></div>
@@ -114,7 +113,6 @@
   <div class="row" style="opacity:.6">everything is also remembered in this browser</div>
 </div>
 <button id="music">♪ Play music</button>
-<button id="next" title="N">⏭ Next song</button>
 <div id="nowPlaying"></div>
 <div id="err"></div>
 <!-- dev: always load the latest script -->

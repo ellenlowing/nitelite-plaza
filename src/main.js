@@ -30,7 +30,7 @@ const CHAR_DEFS = [   // the lobby's characters: each has its own model, mocap d
     // stripes, and the green event wristband on his right wrist
     tee: { color: 0xecb0b4, loose: true, grain: 0.15, wristband: 0x4fc95a },
     pants: { color: 0x39434f, shape: 'straight', shoes: { color: 0x17171a, stripes: 0xf2f2ee } } },
-  // Killab's reference video plays a song that isn't on our radio: 101.9 BPM by its snares, so 17.664 mocap frames a beat. Mocap frame f is video time
+  // Killab's reference video plays a song we don't have: 101.9 BPM by its snares, so 17.664 mocap frames a beat. Mocap frame f is video time
   // (f - 1) / 30 s. The kick that opens an eight-count falls at 0.85 s (frame 26.5; the beat drops exactly one eight-count later), so that is his "1".
   // Our dances start 1.5 beats before the kick on the song's "1" (`lead`, plus SONG_ONE), which is before his take begins. So his synced start is one
   // eight-count in, at 141, and `introSync` plays the frames before it at the song's tempo too: he is on the beat from his first frame.
@@ -66,13 +66,9 @@ const FLOOR_RADIUS = 9;
 const FILE_DEFAULTS = await fetch('./settings.json', { cache: 'no-store' }).then(r => (r.ok ? r.json() : {})).catch(() => ({}));
 const SAVED = { ...FILE_DEFAULTS, ...JSON.parse(localStorage.getItem('miiSync2') || '{}') };
 const SAVED_CAM = JSON.parse(localStorage.getItem('miiCam') || 'null') || FILE_DEFAULTS.cam || null;
-// the radio: tempo and first-beat offset come from analysing each track; downbeat/phrase/nudge are tuned by ear per song
-const SONGS = [
-  { id: 'planet_bump', title: 'PLANET BUMP (feat. DJ AURA)', file: 'planet_bump.m4a', bpm: 103, offset: 0.03 },
-  { id: 'spankthousand', title: 'SPANKTHOUSAND', file: 'spankthousand.m4a', bpm: 98, offset: 0.015 },   // steady 98 BPM through the whole track
-];
-let songIdx = Math.max(0, SONGS.findIndex(x => x.id === SAVED.song));
-let BPM = SONGS[songIdx].bpm, DETECTED_OFFSET = SONGS[songIdx].offset;
+// the song: tempo and first-beat offset come from analysing the track; downbeat/phrase/nudge are tuned by ear
+const SONG = { id: 'planet_bump', title: 'PLANET BUMP (feat. DJ AURA)', file: 'planet_bump.m4a', bpm: 103, offset: 0.03 };
+let BPM = SONG.bpm, DETECTED_OFFSET = SONG.offset;
 let BEAT = 60 / BPM, BAR = BEAT * 4;
 // choreography settings are per character (older settings files kept Ellen's at the top level)
 for (const c of CHAR_DEFS) {
@@ -97,16 +93,9 @@ const settle = x => 1 - Math.exp(-x) * (1 + x + 0.5 * x * x);        // ease wit
 const SETTLE_NORM = settle(SETTLE_K);                          // spring stiffness of the ease (critically damped)
 const MOCAP_BEAT_FRAMES = 18.15;   // Ellen's dance's own beat, measured from the mocap (~99 BPM); every character's rate is scaled from this
 const autoSpeed = () => MOCAP_BEAT_FRAMES / (30 * BEAT);   // playback rate that lines the mocap beat up with the song
-// per-song timing tune (older settings files kept one set at the top level: that was Planet Bump's)
-const songTune = {};
-for (const x of SONGS) {
-  const t = SAVED.songs?.[x.id];
-  songTune[x.id] = t ? { ...t } : x.id === 'planet_bump'
-    ? { beatShift: SAVED.beatShift ?? 0, phrase: SAVED.phrase ?? 0, nudgeMs: SAVED.nudgeMs ?? 0, lead: SAVED.lead ?? 0.5, speed: SAVED.speed ?? null }
-    : { beatShift: 0, phrase: 0, nudgeMs: 0, lead: 0.5, speed: null };
-}
-const tune0 = songTune[SONGS[songIdx].id];
-if (tune0.bpm) { BPM = tune0.bpm; BEAT = 60 / BPM; BAR = BEAT * 4; }              // tempo/offset the user tapped in for this song win over the analysis
+// the song's timing tune (older settings files kept it at the top level)
+const tune0 = SAVED.songs?.[SONG.id] ?? { beatShift: SAVED.beatShift, phrase: SAVED.phrase, nudgeMs: SAVED.nudgeMs, lead: SAVED.lead, speed: SAVED.speed };
+if (tune0.bpm) { BPM = tune0.bpm; BEAT = 60 / BPM; BAR = BEAT * 4; }              // tempo/offset the user tapped in win over the analysis
 if (tune0.offset != null) DETECTED_OFFSET = tune0.offset;
 let speed = tune0.speed ?? autoSpeed();
 let leadBeats = tune0.lead ?? 0.5;             // dance starts this many beats before the downbeat (0.5 = the "and" count)
@@ -149,9 +138,13 @@ const camState = () => ({ pos: camera.position.toArray().map(v => +v.toFixed(3))
 controls.addEventListener('end', () => localStorage.setItem('miiCam', JSON.stringify(camState())));
 
 // ---------- music clock ----------
-const audio = new Audio('./assets/' + SONGS[songIdx].file); audio.loop = false; audio.preload = 'auto'; audio.volume = 0.8;
+const audio = new Audio('./assets/' + SONG.file); audio.loop = false; audio.preload = 'auto'; audio.volume = 0.8;
 let virtualT = 0;                                   // runs before music starts so the beat grid is continuous
-const musicTime = () => (audio.paused ? virtualT : audio.currentTime);
+// The song loops, but this clock keeps counting up, so a dance that crosses the loop carries on. Each pass counts as a whole number of eight-counts
+// (Planet Bump is 31 of them, plus 0.05 s), which keeps the beat grid lined up with the audio on every pass.
+let loopBase = 0;                                   // clock time at which the current pass of the song began
+const songLength = () => Math.max(1, Math.round((audio.duration || 144.52) / EIGHT)) * EIGHT;
+const musicTime = () => (audio.paused ? virtualT : loopBase + audio.currentTime);
 const nextBar = t => (Math.floor((t - gridOffset()) / BAR) + 1) * BAR + gridOffset();
 // next moment the choreography may start: `leadBeats` before a downbeat, and far enough ahead for the crossfade
 let EIGHT = BEAT * 8;
@@ -1837,7 +1830,7 @@ class Dancer {
   update(dt) {
     this.blinker?.update(dt);
     const beat = ringBeat();
-    if (this.state === 'idle' && Math.abs(beat - this.lastBeat - dt / BEAT) > 0.25) this.snapshot(RING_FADE);   // the music jumped (new song, new tempo): ease over to the new count
+    if (this.state === 'idle' && Math.abs(beat - this.lastBeat - dt / BEAT) > 0.25) this.snapshot(RING_FADE);   // the music jumped (new tempo): ease over to the new count
     this.lastBeat = beat;
     if (this.waitUntil !== null && (musicTime() >= this.waitUntil || musicTime() < this.waitUntil - 2 * BAR)) { this.waitUntil = null; this.setState('dance', FADE, ENTER_TIME); }
     if (this.state === 'scrub') this.actions.scrub.time = scrub.frame / 30;
@@ -1996,7 +1989,7 @@ const clock = new THREE.Clock();
 let fpsAcc = 0, fpsN = 0;
 renderer.setAnimationLoop(() => {
   const dt = Math.min(clock.getDelta(), 0.05);
-  if (audio.paused) virtualT += dt;
+  if (audio.paused) virtualT += dt; else virtualT = musicTime();      // kept up to date, so the clock never jumps when the audio stops at the end of the song
   controls.update();
   syncUI.tick();
   cypher.tick();
@@ -2025,11 +2018,16 @@ renderer.setAnimationLoop(() => {
 const musicBtn = document.getElementById('music');
 musicBtn.addEventListener('click', async () => {
   if (audio.paused) {
-    audio.currentTime = virtualT % (audio.duration || 150);   // continue from the current beat position
+    loopBase = Math.floor(virtualT / songLength()) * songLength();
+    audio.currentTime = virtualT - loopBase;                  // continue from the current beat position
     try { await audio.play(); musicBtn.textContent = '♪ Pause music'; } catch (e) { console.warn(e); }
   } else {
-    virtualT = audio.currentTime; audio.pause(); musicBtn.textContent = '♪ Play music';
+    virtualT = musicTime(); audio.pause(); musicBtn.textContent = '♪ Play music';
   }
+});
+audio.addEventListener('ended', () => {                       // loop the song
+  virtualT = loopBase += songLength(); audio.currentTime = 0;
+  audio.play().catch(e => { console.warn(e); musicBtn.textContent = '♪ Play music'; });
 });
 addEventListener('keydown', e => { if (e.code === 'Space') { e.preventDefault(); musicBtn.click(); } });
 // pause the music when the tab/pane is hidden or closed
@@ -2037,9 +2035,9 @@ const pauseMusic = () => { if (!audio.paused) musicBtn.click(); };
 document.addEventListener('visibilitychange', () => { if (document.hidden) pauseMusic(); });
 addEventListener('pagehide', pauseMusic);
 
-// ---------- radio: next song ----------
+// ---------- now playing, tempo ----------
 const nowEl = document.getElementById('nowPlaying');
-const showSong = () => { nowEl.textContent = `♪ ${SONGS[songIdx].title} · ${+BPM.toFixed(1)} BPM · dance at ${(speed * 100).toFixed(0)}% speed`; };
+const showSong = () => { nowEl.textContent = `♪ ${SONG.title} · ${+BPM.toFixed(1)} BPM · dance at ${(speed * 100).toFixed(0)}% speed`; };
 // dancers re-plan on a changed clock: anyone mid-dance walks off (or settles) and re-syncs; anyone waiting gets a fresh start
 function replanDancers() {
   for (const d of dancers) {
@@ -2050,39 +2048,21 @@ function replanDancers() {
 }
 // change this song's tempo (and optionally where the beats fall); the dance speed follows
 function setTempo(bpm, offset) {
+  virtualT = musicTime() - loopBase; loopBase = 0;        // the beat grid is measured from the start of the song
   BPM = Math.min(Math.max(bpm, 40), 240); BEAT = 60 / BPM; BAR = BEAT * 4; EIGHT = BEAT * 8;
   if (offset !== undefined) DETECTED_OFFSET = offset;
   speed = autoSpeed(); lastBeat = null;
   replanDancers(); refreshLabels(); showSong();
 }
-function applySong(i, forcePlay = false) {
-  const wasPlaying = !audio.paused || forcePlay;
-  songTune[SONGS[songIdx].id] = tuneNow();                 // remember the tune of the song we're leaving
-  songIdx = i;
-  const sg = SONGS[i], t = songTune[sg.id];
-  BPM = t.bpm ?? sg.bpm; DETECTED_OFFSET = t.offset ?? sg.offset; BEAT = 60 / BPM; BAR = BEAT * 4; EIGHT = BEAT * 8;
-  beatShift = t.beatShift ?? 0; phrase = t.phrase ?? 0; nudgeMs = t.nudgeMs ?? 0; leadBeats = t.lead ?? 0.5;
-  speed = t.speed ?? autoSpeed();                          // dance tempo adapts to the new song
-  audio.pause(); audio.src = './assets/' + sg.file; audio.load();
-  virtualT = 0; lastBeat = null;
-  replanDancers();
-  refreshLabels(); showSong();
-  if (wasPlaying) audio.play().then(() => { musicBtn.textContent = '♪ Pause music'; }).catch(e => { console.warn(e); musicBtn.textContent = '♪ Play music'; });
-  else musicBtn.textContent = '♪ Play music';
-}
-const nextSong = (forcePlay = false) => applySong((songIdx + 1) % SONGS.length, forcePlay);
-document.getElementById('next').addEventListener('click', () => nextSong());
-audio.addEventListener('ended', () => nextSong(true));
-addEventListener('keydown', e => { if (e.code === 'KeyN' && !e.metaKey && !e.ctrlKey) nextSong(); });
 
 // ---------- sync tools panel ----------
 const $ = id => document.getElementById(id);
 const rawLast = () => Math.round(A.clipsByName[A.danceNames[0]].duration * 30) + 1;
 const tuneNow = () => ({ bpm: +BPM.toFixed(3), offset: +DETECTED_OFFSET.toFixed(4), beatShift, phrase, nudgeMs, lead: leadBeats, speed: +speed.toFixed(5) });
-const songsObj = () => ({ ...songTune, [SONGS[songIdx].id]: tuneNow() });
+const songsObj = () => ({ [SONG.id]: tuneNow() });
 const charsObj = () => { storeTune(A); return Object.fromEntries(CHARS.map(c => [c.id, { ...c.tune }])); };
 const common = () => { const e = charsObj().ellen ?? Object.values(charsObj())[0]; return { startFrame: e.startFrame, endFrame: e.endFrame, syncEnd: e.syncEnd, introFrom: e.introFrom, chars: charsObj() }; };   // top-level frames stay Ellen's, for older readers
-const save = () => localStorage.setItem('miiSync2', JSON.stringify({ ...common(), loop: loopDance, intro, wander, song: SONGS[songIdx].id, songs: songsObj(), footFix, leanFix, travel }));
+const save = () => localStorage.setItem('miiSync2', JSON.stringify({ ...common(), loop: loopDance, intro, wander, song: SONG.id, songs: songsObj(), footFix, leanFix, travel }));
 function rebuildDances(all = false) {    // all: a setting every character shares changed (posture, travel...)
   const targets = all ? CHARS : [A];
   for (const ch of targets) withChar(ch, () => { for (const n of ch.danceNames) ch.clips[n] = buildDance(n); });
@@ -2209,7 +2189,7 @@ window.dancers = dancers; window.THREE_ = THREE; window.cypher = cypher; // debu
 // ---------- tap tempo: tap along with the music to set this song's BPM and where the beats fall ----------
 let taps = [], tapResult = null;
 function tapBeat() {
-  const t = musicTime(), last = taps[taps.length - 1];
+  const t = musicTime() - loopBase, last = taps[taps.length - 1];
   if (last !== undefined && (t - last > 2.0 || t < last)) taps = [];
   taps.push(t); tapResult = null;
   if (taps.length >= 4) {
@@ -2235,7 +2215,7 @@ $('tapApply').addEventListener('click', () => {
 $('bpmIn').addEventListener('change', e => { const v = parseFloat(e.target.value); if (v > 0) setTempo(v); });
 
 // ---------- copy settings (to paste into settings.json) ----------
-const settingsObj = () => ({ ...common(), loop: loopDance, intro, wander, song: SONGS[songIdx].id, songs: songsObj(), footFix, leanFix, travel, cam: camState() });
+const settingsObj = () => ({ ...common(), loop: loopDance, intro, wander, song: SONG.id, songs: songsObj(), footFix, leanFix, travel, cam: camState() });
 $('copySettings').addEventListener('click', async () => {
   const out = JSON.stringify(settingsObj(), null, 2);
   $('settingsOut').value = out; $('settingsOut').style.display = 'block';
