@@ -10,9 +10,16 @@ for a in list(bpy.data.actions):
 # The exporter resets un-keyed bones between actions, which puts the "... picker" bones (the chosen hair/head/eyes/mouth) back to the default
 # face and sinks the mouth into the chin. Keying them in every action keeps the features on this character's own head.
 pickers=[(pb,pb.location.copy()) for pb in m.pose.bones if "picker" in pb.name]
+# The other bones under the head hold the size, tilt and place of the eyes, eyebrows, nose and mouth. Left un-keyed in walk and stand, they fall back to the
+# plain Mii face there, and the face changes when a dance starts. So the dance's face is keyed in both.
+m.animation_data.action=bpy.data.actions["dance_1"]; sc.frame_set(1)
+face=[(pb,pb.matrix_basis.copy()) for pb in m.pose.bones["head"].children_recursive if "picker" not in pb.name]
 for n in ("dance_1","walk","stand"):
     m.animation_data.action=bpy.data.actions[n]; f=int(bpy.data.actions[n].frame_range[0]); sc.frame_set(f)
     for pb,loc in pickers: pb.location=loc; pb.keyframe_insert("location",frame=f)
+    for pb,basis in face if n!="dance_1" else ():
+        pb.matrix_basis=basis; turn="rotation_quaternion" if pb.rotation_mode=='QUATERNION' else "rotation_euler"
+        for path in ("location",turn,"scale"): pb.keyframe_insert(path,frame=f)
 m.animation_data.action=bpy.data.actions["dance_1"]; sc.frame_set(1)
 for o in bpy.data.objects: o.hide_render=False
 bpy.ops.object.select_all(action='DESELECT')

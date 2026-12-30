@@ -5,6 +5,7 @@
 # ROOT_PATH replaces the take's sideways and forward/back movement with a path measured from the footage: a csv with one "x,y" row in
 # performer metres per mocap frame (x = performer's left, y = away from the camera). Plask guesses depth badly from a single camera.
 # CHEST_HANDS=353:358:369:373 joins the hands in front of the chest: start blending, joined, start leaving, back on the mocap.
+# Three more numbers move the meeting point: the left wrist's x, y, z in the rest pose, in metres (the right one mirrors it).
 # ARM_KEYS=arms.json overrides limb directions around given frames, where the mocap misread them or a move should be bigger (see dylan_arm_keys.json).
 # A pass is for an arm unless it says "limb": "leg" or "limb": "torso" (see ro_pose_keys.json).
 # EXTEND=379:398 drops the mocap after the first frame and holds that pose up to the second, for a take that Plask cut short; key the limbs over it.
@@ -17,7 +18,7 @@ import numpy as np
 from mathutils import Matrix, Vector
 JOINTS = os.environ.get("JOINTS"); FBX = os.environ.get("FBX"); OUT = os.environ["OUT"]; WALK_FROM = os.environ["WALK_FROM"]
 JUMPS = [tuple(float(v) for v in j.split(":")) for j in os.environ.get("JUMPS", "").split(",") if j]
-CHEST = [float(v) for v in os.environ.get("CHEST_HANDS", "").split(":") if v]
+CHEST = [float(v) for v in os.environ.get("CHEST_HANDS", "").split(":") if v]; MEET = CHEST[4:] or [0.10, -0.165, 0.70]
 PATH = [[float(v) for v in l.split(",")] for l in open(os.environ["ROOT_PATH"]) if l.strip() and l[0] != "#"] if os.environ.get("ROOT_PATH") else None
 EXTEND = [int(v) for v in os.environ.get("EXTEND", "").split(":") if v]
 PLANT = [int(v) for v in os.environ.get("PLANT", "").split(":") if v]
@@ -105,7 +106,7 @@ for n in twist_of:
     v = rest[n].to_3x3().inverted() @ Vector((1, 0, 0)); i = max(range(3), key=lambda a: abs(v[a]))
     e = Vector((0, 0, 0)); e[i] = 1 if v[i] > 0 else -1; sax[n] = e
 # Hands joined at the chest, solved on the Mii itself because its arms are much shorter than the performer's. Positions are in the rest pose, left side.
-WRIST, PALM, ELBOW_OUT = Vector((0.10, -0.165, 0.70)), Vector((-1, -0.1, 0.35)).normalized(), Vector((0.6, 0.1, -1))
+WRIST, PALM, ELBOW_OUT = Vector(MEET), Vector((-1, -0.1, 0.35)).normalized(), Vector((0.6, 0.1, -1))
 LEN = {n: (bones[n].tail_local - bones[n].head_local).length for n in ("bicep.L", "forearm.L")}
 def chest_arm(n, M, base_m):
     """Direction for an arm bone that brings this hand to the middle of the chest."""
