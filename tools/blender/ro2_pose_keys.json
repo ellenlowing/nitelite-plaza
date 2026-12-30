@@ -1,0 +1,13 @@
+{
+  "about": "Hand-set limb directions for 2_retarget_plask.py (ARM_KEYS), for Ro's second take (ro2.fbx). [frame, upper arm, forearm] as x = his left, y = away from the camera, z = up. A frame on its own is the plain mocap. Both moves bring the hands up to his face or over his head, where a Mii's short arms end inside its big head.",
+  "passes": [
+    {"why": "5 s: hands meet under the bowed face", "side": "L", "keys": [
+      [152], [157, [0.7, -0.62, -0.35], [-0.15, -0.98, 0.1]], [161, [0.45, -0.75, -0.5], [-0.5, -0.78, 0.35]], [172, [0.45, -0.75, -0.5], [-0.5, -0.78, 0.35]], [177]]},
+    {"why": "5 s: the other arm", "side": "R", "keys": [
+      [152], [157, [-0.7, -0.62, -0.35], [0.15, -0.98, 0.1]], [161, [-0.45, -0.75, -0.5], [0.5, -0.78, 0.35]], [172, [-0.45, -0.75, -0.5], [0.5, -0.78, 0.35]], [177]]},
+    {"why": "11 s: hands go up over the head; shown beside it, elbows out", "side": "L", "keys": [
+      [316], [319, [0.85, -0.5, 0.15], [0.1, -0.6, 0.8]], [322, [0.95, -0.15, 0.28], [0.12, -0.25, 0.96]], [327, [0.95, -0.15, 0.28], [0.12, -0.25, 0.96]], [330, [0.8, -0.58, 0.0], [-0.1, -0.7, 0.7]], [334]]},
+    {"why": "11 s: the other arm", "side": "R", "keys": [
+      [316], [319, [-0.85, -0.5, 0.15], [-0.1, -0.6, 0.8]], [322, [-0.95, -0.15, 0.28], [-0.12, -0.25, 0.96]], [327, [-0.95, -0.15, 0.28], [-0.12, -0.25, 0.96]], [330, [-0.8, -0.58, 0.0], [0.1, -0.7, 0.7]], [334]]}
+  ]
+}
