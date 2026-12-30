@@ -36,7 +36,7 @@ const CHAR_DEFS = [   // the lobby's characters: each has its own model, mocap d
   // eight-count in, at 141, and `introSync` plays the frames before it at the song's tempo too: he is on the beat from his first frame.
   // The dance runs to 457, a few steps into his walk up to the camera, and `walkOff` carries that walk on instead of pulling him back. The joints were matched to the video (tools/blender/video_refine), so his head's lean is
   // real as well as his torso's: keepLean 'all'.
-  { id: 'killab', file: 'killab.glb', label: 'Killab', height: 61.8 / 61, def: { startFrame: 141, endFrame: 457, syncEnd: 457, introFrom: 2, beatFrames: 17.664, rev: 3 }, introSync: true, walkOff: true, keepLean: 'all',
+  { id: 'killab', file: 'killab.glb', label: 'Killab', height: 61.8 / 61, def: { startFrame: 141, endFrame: 457, syncEnd: 457, introFrom: 2, beatFrames: 17.664, rev: 3 }, introSync: true, walkOff: true, hatTrick: true, keepLean: 'all',
     // his outfit from Ellen's reference photos: purple baseball cap worn backwards, white tank top, loose grey sweats over black shoes
     cap: { color: 0x5c34a8 },
     muscle: 1,       // a slightly bigger build: 0 is the plain Mii body
@@ -519,6 +519,7 @@ for (const ch of CHARS) if (ch.muscle) addMuscle(ch);
 // ---------- baseball caps ----------
 // A `cap` is worn backwards: the brim points behind him and the strap's opening sits on the forehead. It is built on the Mii's own head in the T-pose,
 // and the hair is pressed flat under it, easing back to its own shape below the edge.
+const HAT_TRICK = params.get('hat') !== '0';                                                    // ?hat=0 keeps the hat on his head: see HatTrick
 const CAP = { front: 1.405, back: 1.325, top: 1.672, z: -0.040, rx: 0.345, rz: 0.372,         // edge heights at the forehead and the nape, crown, middle and radii
   full: 2.5, press: 0.95, flare: 2.6,                                                           // how square the crown is; how tight the hair sits, and how fast it widens below
   part: { x: 0.032, lean: 0.48, fringe: 1.6, left: 0.180 },                                                           // where the parting leaves the edge, and how far it leans per metre up
@@ -531,6 +532,7 @@ function addCap(ch) {
   // 1) the hair: cut into small triangles so it can bend, then everything outside the cap is pulled in
   root.getObjectByName('EXP_hair')?.traverse(o => {
     if (!o.isMesh) return;
+    if (HAT_TRICK && ch.hatTrick) { const loose = o.clone(false); loose.name = 'hair_loose'; loose.visible = false; o.parent.add(loose); }   // his hair as it is without the cap
     let g = o.geometry.toNonIndexed();
     for (let pass = 0; pass < 2; pass++) {
       const next = new THREE.BufferGeometry();
@@ -1467,6 +1469,101 @@ function findRoute(d, to, claims, loose) {
   return { stops, off };
 }
 
+// ---------- the hat trick ----------
+// In Killab's video the cap falls off in the floor move, lies there, gets scooped up by his right foot, flies over his head and is caught in his
+// left hand; he ends with it in his right. Times are mocap frames, read off the video; places are the Mii's own metres, facing +z.
+// `size`: the cap is as big as a Mii's head, so it shrinks a little while it's off, or it would hide his legs and his face.
+const HAT = { off: 296.5, land: 306, scoop: 340, hooked: 343, fly: 350, caught: 373, pass: 429, passed: 432, size: 0.72, peak: 1.72,
+  floor: { at: [0.60, 0.225, 0.46], crown: [0.93, -0.12, 0.10], brim: [0, 1, 0] },
+  // how it turns in the air: [frame, where the crown points, where the brim points]. The toes flick the brim down, right and up again, and the open side comes round to the camera
+  tumble: [[351.5, [-0.35, 0.94, -0.1], [-0.94, -0.35, 0]], [353.5, [-0.93, 0.35, -0.2], [-0.35, -0.93, 0]], [356, [-0.80, -0.35, -0.50], [0.55, -0.83, 0]], [359, [-0.30, -0.20, -0.93], [1, 0, 0]], [362, [-0.12, -0.15, -0.98], [0.72, 0.70, 0]], [367, [0.05, -0.12, -0.99], [0, 1, 0]]],
+  raise: { from: 414, up: 418, to: 428, down: 431, along: [-0.84, 0.50, 0.30], crown: [-0.55, -0.50, 0.65] },   // both hands on it, held up beside his face
+  toe: 0.13, grip: [0, 1.29, -0.50], fist: 0.05, back: 0.8, hop: 0.55, room: 0.50 };                      // toe: ankle to where it hooks; back: seconds from hand to head after the dance; room: how far its middle stays from the middle of his head
+class HatTrick {
+  constructor(dancer) {
+    const get = n => dancer.model.getObjectByName(n);
+    this.d = dancer; this.cap = get('cap'); this.head = get('head'); this.foot = get('footR'); this.hands = [get('handL'), get('handR')];
+    this.hair = get('EXP_hair'); this.loose = get('hair_loose');
+    this.rest = this.cap.matrix.clone(); this.cap.matrixAutoUpdate = false;
+    this.mid = new THREE.Vector3(0, CAP.front + 0.10, CAP.z);                                 // the cap's middle, which it turns around
+    this.from = null; this.t = 0;
+  }
+  // a pose is { p: the cap's middle, q: its turn, s: its size }, in the model's space
+  pose(m) { const o = { p: this.mid.clone().applyMatrix4(m), q: new THREE.Quaternion(), s: 1 }; m.decompose(new THREE.Vector3(), o.q, _v); o.s = _v.x; return o; }
+  matrix(o) { return new THREE.Matrix4().compose(this.mid.clone().multiplyScalar(-o.s).applyQuaternion(o.q).add(o.p), o.q, _v.setScalar(o.s)); }
+  mix(a, b, u, v = u) { return { p: a.p.clone().lerp(b.p, u), q: a.q.clone().slerp(b.q, v), s: THREE.MathUtils.lerp(a.s, b.s, u) }; }
+  turn(crown, brim) {                                                                         // the crown points along `crown`, the brim as near `brim` as it can
+    const y = crown.clone().normalize(), z = brim.clone().addScaledVector(y, -brim.dot(y)).normalize().negate();
+    return new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(new THREE.Vector3().crossVectors(y, z), y, z));
+  }
+  bone(b) { return this.inv.clone().multiply(b.matrixWorld); }
+  axis(m, i) { return new THREE.Vector3().setFromMatrixColumn(m, i).normalize(); }
+  onHead() { return this.pose(this.bone(this.head).multiply(this.rest)); }
+  onFloor() { const f = HAT.floor, v = a => new THREE.Vector3(...a); return { p: v(f.at), q: this.turn(v(f.crown), v(f.brim)), s: HAT.size }; }
+  onFoot() {                                                                                  // hanging off the toes, brim up his shin
+    const m = this.bone(this.foot), y = this.axis(m, 1), up = this.axis(m, 2);
+    return { p: new THREE.Vector3().setFromMatrixPosition(m).addScaledVector(y, HAT.toe), q: this.turn(y, up), s: HAT.size };
+  }
+  inHand(i, f) {                                                                               // held by the brim, the crown sticking out past the fist
+    const m = this.bone(this.hands[i]), y = this.axis(m, 1), q = this.turn(this.axis(m, 2), y.clone().negate()), R = HAT.raise, g = new THREE.Vector3(...HAT.grip);
+    q.slerp(this.turn(new THREE.Vector3(...R.crown), new THREE.Vector3(...R.along).negate()), ease((f - R.from) / (R.up - R.from)) * ease((R.down - f) / (R.down - R.to)));
+    const p = new THREE.Vector3().setFromMatrixPosition(m).addScaledVector(y, HAT.fist).sub(g.sub(this.mid).multiplyScalar(HAT.size).applyQuaternion(q));
+    return { p, q, s: HAT.size };
+  }
+  clear(o, k = 1) {
+    const c = new THREE.Vector3(0, 1.25, 0).applyMatrix4(this.bone(this.head).multiply(this.rest)), d = o.p.clone().sub(c), n = d.length();
+    if (n < HAT.room) o.p.addScaledVector(d.divideScalar(Math.max(n, 1e-3)), (HAT.room - n) * k);
+    return o;
+  }
+  // thrown from a to b with a constant pull downward, over `peak` metres
+  flight(a, b, u, peak) {
+    const o = this.mix(a, b, u), top = Math.max(peak, a.p.y, b.p.y) + 1e-3, up = Math.sqrt(top - a.p.y), down = Math.sqrt(top - b.p.y), k = u * (up + down) - up;
+    o.p.y = top - k * k;
+    return o;
+  }
+  at(f) {
+    const H = HAT, u = (a, b) => THREE.MathUtils.clamp((f - a) / (b - a), 0, 1), spin = (o, axis, a) => { o.q.premultiply(new THREE.Quaternion().setFromAxisAngle(axis, a)); return o; };
+    if (f < H.off) return null;
+    if (f < H.land) {                                                                         // slips off and drops; where he let go of it is remembered
+      this.drop ??= this.onHead();
+      const v = u(H.off, H.land), o = this.mix(this.drop, this.onFloor(), v, Math.min(v * 1.3, 1)), out = Math.sin(Math.PI * v ** 0.8);
+      o.p.x += 0.26 * out; o.p.z += 0.16 * out; o.p.y = THREE.MathUtils.lerp(this.drop.p.y, H.floor.at[1], v * v) + 0.08 * out;   // clear of his forehead
+      return o;
+    }
+    if (f < H.scoop) { const o = this.onFloor(), t = f - H.land; o.p.y += 0.035 * Math.abs(Math.sin(t * 0.7)) * Math.exp(-t * 0.35); return spin(o, new THREE.Vector3(0, 0, 1), 0.22 * Math.sin(t * 0.7) * Math.exp(-t * 0.25)); }
+    if (f < H.hooked) return this.mix(this.onFloor(), this.onFoot(), ease(u(H.scoop, H.hooked)));
+    if (f < H.fly) { this.kick = null; return this.onFoot(); }
+    if (f < H.caught) {
+      this.kick ??= this.onFoot();
+      const v = u(H.fly, H.caught), o = this.flight(this.kick, this.inHand(0, f), v, H.peak); o.p.z += 0.20 * Math.sin(Math.PI * v); o.p.x += 0.16 * Math.sin(Math.PI * v ** 0.7);   // round his head
+const T = [[H.fly, this.kick.q], ...H.tumble.map(([at, c, b]) => [at, this.turn(new THREE.Vector3(...c), new THREE.Vector3(...b))]), [H.caught, this.inHand(0, f).q]];
+      const n = T.findLastIndex(([at]) => f >= at); o.q.copy(T[n][1]).slerp(T[n + 1][1], (f - T[n][0]) / (T[n + 1][0] - T[n][0]));
+      return this.clear(o, ease(v * 6));
+    }
+    if (f < H.pass) return this.clear(this.inHand(0, f));
+    return f < H.passed ? this.mix(this.inHand(0, f), this.inHand(1, f), ease(u(H.pass, H.passed))) : this.inHand(1, f);
+  }
+  update(dt) {
+    const d = this.d, f = d.state === 'dance' ? d.actions.dance.time * 30 + 1 : d.state === 'scrub' ? scrub.frame + 1 : null;
+    d.root.updateWorldMatrix(true, true); this.inv = d.model.matrixWorld.clone().invert();
+    let o = null, on = false;                                                                 // on: low enough to press the hair flat again
+    if (f !== null) {
+      if (f < HAT.off) this.drop = null;
+      if (f < HAT.fly) this.kick = null;
+      o = this.at(f); this.held = f >= HAT.passed; this.last = o; this.t = 0;
+    } else if (this.last) {                                                                   // the dance is over: flip it back onto his head
+      const u = (this.t += dt) / HAT.back;
+      if (u < 1) {
+        const from = this.held ? this.inHand(1, 999) : this.last, to = this.onHead(); o = this.flight(from, to, ease(u), to.p.y + HAT.hop);
+        o.s = THREE.MathUtils.lerp(from.s, 1, ease(u)); o.q.premultiply(new THREE.Quaternion().setFromAxisAngle(this.axis(this.bone(this.head), 0), 2 * Math.PI * ease(u / 0.65))); this.clear(o, ease((0.7 - u) / 0.15)); on = u > 0.88;
+      } else this.last = null;
+    }
+    this.cap.matrix.copy(o ? this.bone(this.head).invert().multiply(this.matrix(o)) : this.rest); this.cap.matrixWorldNeedsUpdate = true;
+    this.loose.visible = !!o && !on; this.hair.traverse(h => { if (h.isMesh && h !== this.loose) h.visible = !o || on; });
+    this.cap.getObjectByName('cap_hair').visible = !o || on;
+  }
+}
+
 class Dancer {
   constructor({ position, char, danceClip = 'dance_1' }) {
     this.char = char;
@@ -1492,6 +1589,7 @@ class Dancer {
     });
     this.blinker = char.lids ? new Blinker(this.model, char.lids) : null;
     this.smiler = char.smiles ? new Smiler(this.model, char.smiles, SMILES[char.id].grins) : null;
+    this.hat = HAT_TRICK && char.hatTrick ? new HatTrick(this) : null;
     this.mixer = new THREE.AnimationMixer(this.model);
     this.actions = {
       idle: this.mixer.clipAction(clips.idle),
@@ -1805,6 +1903,7 @@ class Dancer {
     }
     this.root.rotation.y = this.yaw;
     this.ringMoves(dt);
+    this.hat?.update(dt);
   }
 }
 
