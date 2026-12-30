@@ -471,6 +471,7 @@ for (const ch of CHARS) {
 // and the hair is pressed flat under it, easing back to its own shape below the edge.
 const CAP = { front: 1.405, back: 1.325, top: 1.672, z: -0.040, rx: 0.345, rz: 0.372,         // edge heights at the forehead and the nape, crown, middle and radii
   full: 2.5, press: 0.95, flare: 2.6,                                                           // how square the crown is; how tight the hair sits, and how fast it widens below
+  part: { x: 0.032, lean: 0.48 },                                                               // where the parting leaves the edge, and how far it leans per metre up
   hole: { w: 0.095, h: 0.085, strap: 0.026 }, brim: { spread: 0.98, length: 0.215, drop: 0.20, curl: 0.05, thick: 0.012 }, seam: 0.72 };
 function addCap(ch) {
   const root = ch.gltf.scene, head = root.getObjectByName('head'), v = new THREE.Vector3();
@@ -545,12 +546,14 @@ function addCap(ch) {
   const cap = new THREE.Mesh(g, m);
   cap.name = 'cap'; root.add(cap); cap.position.copy(root.worldToLocal(v.set(0, 0, 0))); root.updateMatrixWorld(true);
   head.attach(cap);
-  // 3) hair under the opening: his own fringe is parted there, so a hair-coloured shell just inside the crown covers the forehead
+  // 3) hair under the opening: a hair-coloured shell just inside the crown carries his fringe on upwards, and stops at his parting (Ellen drew the
+  // line), so the forehead shows on the other side of it
   let hair = null; root.getObjectByName('EXP_hair')?.traverse(o => { if (o.isMesh) hair = o.material; });
   if (!hair) return;
   const shell = new THREE.BufferGeometry(), spots = [], faces = [], COLS = 32, LINES = 12;
   for (let r = 0; r <= LINES; r++) for (let c = 0; c <= COLS; c++) {
-    const t = (c / COLS - 0.5) * 1.2, u = 0.02 + r / LINES * 0.55, k = ring(u) * 0.97, edge = edgeY(CAP.z + CAP.rz * Math.cos(t));
+    const u = 0.02 + r / LINES * 0.55, k = ring(u) * 0.97, to = Math.asin((CAP.part.x + CAP.part.lean * u * (CAP.top - CAP.front)) / (CAP.rx * k));
+    const t = THREE.MathUtils.lerp(-0.6, to, c / COLS), edge = edgeY(CAP.z + CAP.rz * Math.cos(t));
     spots.push(CAP.rx * k * Math.sin(t), edge + u * (CAP.top - edge), CAP.z + CAP.rz * k * Math.cos(t));
     if (r < LINES && c < COLS) { const a = r * (COLS + 1) + c, b = a + COLS + 1; faces.push(a, a + 1, b, a + 1, b + 1, b); }
   }
