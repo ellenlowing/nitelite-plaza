@@ -9,10 +9,13 @@
 # A pass is for an arm unless it says "limb": "leg" or "limb": "torso" (see ro_pose_keys.json).
 # EXTEND=379:398 drops the mocap after the first frame and holds that pose up to the second, for a take that Plask cut short; key the limbs over it.
 # HAND_CAP=25 limits how far (degrees) a hand bends away from its forearm; Plask tends to over-bend the wrists.
+# JOINTS=joints.npz takes the performer's joints from video_refine/ instead of the FBX (frame = video frame + 1). Its jumps are real, so the
+# Mii's own mesh is then set on the floor in every frame, whatever touches it (shoes, knees, hands, belly), plus the measured jump height.
 # PLANT=366:398 keeps the lower foot exactly on the floor between these frames, except during JUMPS.
 import bpy, math, json, os
+import numpy as np
 from mathutils import Matrix, Vector
-FBX = os.environ["FBX"]; OUT = os.environ["OUT"]; WALK_FROM = os.environ["WALK_FROM"]
+JOINTS = os.environ.get("JOINTS"); FBX = os.environ.get("FBX"); OUT = os.environ["OUT"]; WALK_FROM = os.environ["WALK_FROM"]
 JUMPS = [tuple(float(v) for v in j.split(":")) for j in os.environ.get("JUMPS", "").split(",") if j]
 CHEST = [float(v) for v in os.environ.get("CHEST_HANDS", "").split(":") if v]
 PATH = [[float(v) for v in l.split(",")] for l in open(os.environ["ROOT_PATH"]) if l.strip() and l[0] != "#"] if os.environ.get("ROOT_PATH") else None
@@ -26,14 +29,16 @@ with bpy.data.libraries.load(WALK_FROM, link=False) as (lib, dst):
     dst.actions = [a for a in lib.actions if a in ("walk", "stand")]
 for a in bpy.data.actions: a.use_fake_user = True
 before_o = set(bpy.data.objects); before_a = set(bpy.data.actions)
-bpy.ops.import_scene.fbx(filepath=FBX)
+if not JOINTS: bpy.ops.import_scene.fbx(filepath=FBX)
 new_o = [o for o in bpy.data.objects if o not in before_o]
-s = next(o for o in new_o if o.type == 'ARMATURE')
-acts = [a for a in bpy.data.actions if a not in before_a]
-src = max(acts, key=lambda a: a.frame_range[1] - a.frame_range[0])      # the other action is a 2-frame T-pose
-s.animation_data.action = src
-if s.animation_data.action_slot is None: s.animation_data.action_slot = src.slots[0]
-f0, f1 = int(src.frame_range[0]), int(src.frame_range[1])
+acts = []
+if not JOINTS:
+    s = next(o for o in new_o if o.type == 'ARMATURE')
+    acts = [a for a in bpy.data.actions if a not in before_a]
+    src = max(acts, key=lambda a: a.frame_range[1] - a.frame_range[0])      # the other action is a 2-frame T-pose
+    s.animation_data.action = src
+    if s.animation_data.action_slot is None: s.animation_data.action_slot = src.slots[0]
+    f0, f1 = int(src.frame_range[0]), int(src.frame_range[1])
 P = "mixamorig:"
 chain = [("hip", "Hips", "Spine"), ("spine.001", "Spine", "Spine1"), ("spine.002", "Spine1", "Spine2"),
          ("neck", "Neck", "Head"), ("head", "Head", "HeadTop_End"),
@@ -42,8 +47,11 @@ chain = [("hip", "Hips", "Spine"), ("spine.001", "Spine", "Spine1"), ("spine.002
          ("thigh.L", "LeftUpLeg", "LeftLeg"), ("calf.L", "LeftLeg", "LeftFoot"), ("foot.L", "LeftFoot", "LeftToeBase"),
          ("thigh.R", "RightUpLeg", "RightLeg"), ("calf.R", "RightLeg", "RightFoot"), ("foot.R", "RightFoot", "RightToeBase")]
 names = sorted({x for c in chain for x in c[1:]})
-frames = []
-for f in range(f0, f1 + 1):
+frames = []; AIR = None
+if JOINTS:
+    z = np.load(JOINTS); jn = [str(n) for n in z["J"]]; f0, f1 = 1, len(z["X"])
+    frames = [{n: Vector(x[jn.index(n)]) - Vector((0, 0, float(z["FL"]))) for n in names} for x in z["X"]]; AIR = [float(v) for v in z["air"]]; HEAD_SIDE = [Vector(v) for v in z["head_side"]]
+for f in range(f0, f1 + 1) if not JOINTS else ():
     sc.frame_set(f); frames.append({n: s.matrix_world @ s.pose.bones[P + n].head for n in names})
 if EXTEND:
     frames = frames[:EXTEND[0] - f0 + 1]; frames += [{n: v.copy() for n, v in frames[-1].items()} for _ in range(EXTEND[1] - EXTEND[0])]; f1 = EXTEND[1]
@@ -75,7 +83,7 @@ toe = sum(((w["LeftToeBase"] - w["LeftFoot"]) + (w["RightToeBase"] - w["RightFoo
 flip = toe.y > 0                                    # the Mii faces -Y
 Rz = Matrix.Rotation(math.pi, 3, 'Z') if flip else Matrix.Identity(3)
 frames = [{n: Rz @ v for n, v in w.items()} for w in frames]
-hips0 = frames[0]["Hips"].copy(); k = 0.431 / hips0.z      # Mii hip height / performer hip height
+hips0 = frames[0]["Hips"].copy(); k = 0.431 / (float(z["hip_height"]) if JOINTS else hips0.z)      # Mii hip height / performer hip height
 bones = m.data.bones; rest = {b.name: b.matrix_local.copy() for b in bones}
 act = bpy.data.actions["baked mii animation"].copy(); act.name = "dance_1"; act.use_fake_user = True
 driven = {c[0] for c in chain} | {"COG", "ctrl.torso"}       # ctrl.torso: the template's own animation sways it up to 14 degrees, on top of the mocap
@@ -91,7 +99,7 @@ for layer in act.layers:
 (m.animation_data or m.animation_data_create()).action = act
 for pb in m.pose.bones: pb.rotation_mode = 'QUATERNION'
 m.pose.bones["ctrl.torso"].matrix_basis.identity()
-twist_of = {"hip": "hip", "spine.001": "mid", "spine.002": "chest", "neck": "neck", "head": "neck"}
+twist_of = {"hip": "hip", "spine.001": "mid", "spine.002": "chest", "neck": "neck", "head": "head"}
 sax = {}                                            # each bone's local left-right axis (the Mii's left is +X)
 for n in twist_of:
     v = rest[n].to_3x3().inverted() @ Vector((1, 0, 0)); i = max(range(3), key=lambda a: abs(v[a]))
@@ -116,7 +124,8 @@ for fi, Wp in enumerate(frames):
     delta = k * (Wp["Hips"] - Vector((hips0.x, hips0.y, 0))) - Vector((0, 0, 0.431))
     Mc = Matrix.Translation(delta) @ rest["COG"]; M["COG"] = Mc; M["ctrl.torso"] = Mc @ rest["COG"].inverted() @ rest["ctrl.torso"]
     sv = {"hip": Wp["LeftUpLeg"] - Wp["RightUpLeg"], "chest": Wp["LeftArm"] - Wp["RightArm"]}
-    sv["mid"] = sv["hip"].normalized() + sv["chest"].normalized(); sv["neck"] = sv["chest"]
+    sv["mid"] = sv["hip"].normalized() + sv["chest"].normalized(); sv["neck"] = sv["head"] = sv["chest"]
+    if AIR: sv["head"] = HEAD_SIDE[fi]; sv["neck"] = sv["chest"].normalized() + sv["head"]
     for n, a, b in chain:
         par = bones[n].parent.name
         if par not in M: M[par] = M[bones[par].parent.name] @ rest[bones[par].parent.name].inverted() @ rest[par]
@@ -156,8 +165,21 @@ if PLANT:
 stand = rest["foot.L"].translation.z; pc = m.pose.bones["COG"]; inv = rest["COG"].to_3x3().inverted()
 for i, d in enumerate(deltas):
     pc.location = inv @ (d + Vector((0, 0, stand - floor[i] + k * jump(f0 + i)))); pc.keyframe_insert("location", frame=f0 + i)
+def lowest():
+    dg = bpy.context.evaluated_depsgraph_get(); low = math.inf
+    for o in bpy.data.objects:
+        if not o.name.startswith("EXP_") or o.type != "MESH": continue
+        ev = o.evaluated_get(dg); me = ev.to_mesh(); co = np.empty(len(me.vertices) * 3); me.vertices.foreach_get("co", co); ev.to_mesh_clear()
+        M = np.array(ev.matrix_world); low = min(low, float((co.reshape(-1, 3) @ M[:3, :3].T + M[:3, 3])[:, 2].min()))
+    return low
 for bn, cn in cons:
     c = m.pose.bones[bn].constraints[cn]; c.influence = 0; c.keyframe_insert("influence", frame=f0)
+if AIR:
+    lift = []
+    for i in range(len(deltas)): sc.frame_set(f0 + i); lift.append(k * AIR[i] - lowest())
+    for i, l in enumerate(lift):
+        sc.frame_set(f0 + i); pc.location = pc.location + inv @ Vector((0, 0, l)); pc.keyframe_insert("location", frame=f0 + i)
+    print("lift", [round(l, 3) for l in lift[::10]])
 sc.frame_start = f0; sc.frame_end = f1; sc.render.fps = 30
 for o in new_o: bpy.data.objects.remove(o, do_unlink=True)
 for a in acts: bpy.data.actions.remove(a)
