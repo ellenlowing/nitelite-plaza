@@ -10,6 +10,7 @@ const params = new URLSearchParams(location.search);
 const CHAR_DEFS = [   // the lobby's characters: each has its own model, mocap dance and choreography settings
   { id: 'ellen', file: 'mii.glb', label: 'Ellen', def: { startFrame: 158, endFrame: 463, syncEnd: 463, introFrom: 8, beatFrames: 18.15 },
     // her own tee: brown, short sleeves, print on the chest (traced from her reference video)
+    wrists: 25,      // her mocap holds both wrists bent about 45 degrees the whole time; straightenWrists() takes that out
     tee: { color: 0x7a4a42, print: 'ellen-tee.png' } },
   // Jackie danced to Planet Bump (103 BPM) in the reference video: his own beat is 30*60/103 = 17.476 frames. The synced start is the
   // mocap frame (65) that lands half a beat before an eight-count "1" of that song (found by matching the video's audio to the track
@@ -340,6 +341,30 @@ for (const ch of CHARS) {
   ch.legs = 1; ch.tall = Math.max(add, 0);
   if (add > 0.01) stretchBody(ch, add);
 }
+
+// ---------- wrists ----------
+// Mocap can read the hands at a constant angle to the forearms, which looks like a twisted wrist on a Mii's round fists. For a character
+// with `wrists`, take that constant angle out of the dance and ease every bend to stay under that many degrees, keeping the flicks.
+function straightenWrists(ch) {
+  const most = THREE.MathUtils.degToRad(ch.wrists), ALONG = new THREE.Vector3(0, 1, 0);      // a hand points along its bone's own Y
+  const q = new THREE.Quaternion(), r = new THREE.Quaternion(), d = new THREE.Vector3(), to = new THREE.Vector3(), axis = new THREE.Vector3();
+  for (const name of ch.danceNames) for (const s of ['L', 'R']) {
+    const t = ch.clipsByName[name].tracks.find(x => x.name === `hand${s}.quaternion`);
+    if (!t) continue;
+    const mean = new THREE.Vector3(), v = t.values = t.values.slice();
+    t.times.forEach((time, i) => { if (time * 30 >= ch.def.introFrom) mean.add(d.copy(ALONG).applyQuaternion(q.fromArray(v, i * 4))); });
+    const level = new THREE.Quaternion().setFromUnitVectors(mean.normalize(), ALONG);
+    for (let i = 0; i < v.length; i += 4) {
+      d.copy(ALONG).applyQuaternion(q.fromArray(v, i));
+      to.copy(d).applyQuaternion(level);
+      const bend = to.angleTo(ALONG);
+      axis.crossVectors(ALONG, to).normalize();
+      if (bend > 1e-4) to.copy(ALONG).applyAxisAngle(axis, most * Math.tanh(bend / most));
+      r.setFromUnitVectors(d, to).multiply(q).toArray(v, i);
+    }
+  }
+}
+for (const ch of CHARS) if (ch.wrists) straightenWrists(ch);
 
 // blush: the exported texture stores cyan RGB under its transparent/soft pixels, which bleeds in as blue-white fringes when filtered.
 // Keep only its alpha shape and paint one solid blush colour (stays a normal alpha-blended sprite).
