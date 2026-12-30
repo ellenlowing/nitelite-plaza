@@ -366,7 +366,7 @@ for (const ch of CHARS) ch.gltf.scene.traverse(o => {
 // The body is one mesh whose shirt covers the arms and hands too, and its texture layout mirrors left and right, so a print can't use it.
 // A character with a `tee` is coloured by where each point sits in the T-pose instead: skin past the sleeve hems, and the print laid flat on
 // the front of the chest. It moves with the skin. The print is small on purpose, so it looks soft like an old game texture.
-const TEE = { sleeve: 0.2, soft: 0.004, printY: 0.63, printW: 0.2 };      // T-pose metres: hem distance from the middle, edge softness, print centre and width
+const TEE = { sleeve: 0.2, soft: 0.004, printY: 0.69, printW: 0.18 };      // T-pose metres: hem distance from the middle, edge softness, print centre and width
 for (const ch of CHARS) {
   if (!ch.tee) continue;
   const map = await new THREE.TextureLoader().loadAsync('./assets/' + ch.tee.print);
