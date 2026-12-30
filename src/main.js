@@ -1713,9 +1713,9 @@ const group = {
     this.start = nextDanceStart(musicTime() + walk + GROUP_READY + ENTER_TIME + Math.max(...dancers.map(d => d.introT())));
   },
   spots() {                         // rows facing the camera, the front one first
-    const n = dancers.length, per = n <= 3 ? n : Math.ceil(Math.sqrt(1.5 * n)), rows = Math.ceil(n / per), out = [];
+    const n = dancers.length, per = n <= 3 ? n : n === 4 ? 2 : Math.ceil(Math.sqrt(1.5 * n)), rows = Math.ceil(n / per), out = [];
     for (let i = n, row = rows - 1; i > 0; i -= per, row--) {
-      const k = Math.min(per, i), shift = rows > 1 && k === per ? (row % 2 ? 0.25 : -0.25) : 0;
+      const k = Math.min(per, i), shift = rows > 1 ? (row % 2 === (per - k) % 2 ? -0.25 : 0.25) : 0;      // half a place off the row behind, short rows too
       for (let c = 0; c < k; c++) out.push({ x: (c - (k - 1) / 2 + shift) * GROUP_COL, z: ((rows - 1) / 2 - row) * GROUP_ROW, row });
     }
     const fit = Math.min(1, (FLOOR_RADIUS - 0.8) / Math.max(...out.map(p => Math.hypot(p.x, p.z)), 1e-6)), s = Math.sin(this.yaw), c = Math.cos(this.yaw);
