@@ -30,11 +30,17 @@ const CHAR_DEFS = [   // the lobby's characters: each has its own model, mocap d
     // stripes, and the green event wristband on his right wrist
     tee: { color: 0xecb0b4, loose: true, grain: 0.15, wristband: 0x4fc95a },
     pants: { color: 0x39434f, shape: 'straight', shoes: { color: 0x17171a, stripes: 0xf2f2ee } } },
-  // Killab's reference video plays a song that isn't on our radio, at about 102 BPM (17.647 frames a beat). Its beat drops at 5.65 s, taken as the "1"
-  // of an eight-count, so an earlier "1" falls at 0.94 s; mocap frame f is video time (f - 1) / 30 s, which puts the synced start at 21.
+  // Killab's reference video plays a song that isn't on our radio: 101.9 BPM by its snares, so 17.664 mocap frames a beat. Mocap frame f is video time
+  // (f - 1) / 30 s. The kick that opens an eight-count falls at 0.85 s (frame 26.5; the beat drops exactly one eight-count later), so that is his "1".
+  // Our dances start 1.5 beats before the kick on the song's "1" (`lead`, plus SONG_ONE), which is before his take begins. So his synced start is one
+  // eight-count in, at 141, and `introSync` plays the frames before it at the song's tempo too: he is on the beat from his first frame.
   // The dance ends at 430, before the walk up to the camera. The joints were matched to the video (tools/blender/video_refine), so his head's lean is
   // real as well as his torso's: keepLean 'all'.
-  { id: 'killab', file: 'killab.glb', label: 'Killab', height: 61.8 / 61, def: { startFrame: 21, endFrame: 430, syncEnd: 430, introFrom: 2, beatFrames: 17.647 }, keepLean: 'all' },
+  { id: 'killab', file: 'killab.glb', label: 'Killab', height: 61.8 / 61, def: { startFrame: 141, endFrame: 430, syncEnd: 430, introFrom: 2, beatFrames: 17.664, rev: 2 }, introSync: true, keepLean: 'all',
+    // his outfit from Ellen's reference photos: purple baseball cap worn backwards, white tank top, loose grey sweats over black shoes
+    cap: { color: 0x5c34a8 },
+    tee: { color: 0xf0efea, tank: true },
+    pants: { color: 0x6b737d, shape: 'sweats', shoes: { color: 0x131316 } } },
   // Ro danced to Planet Bump too (his video's audio starts 33.457 s into the track, and mocap frame f is video time (f - 3) / 30 s).
   // Two eight-counts from half a beat before the "1" at 3.27 s take him to 372, then he jumps: his heels meet at 383, on the next "1".
   { id: 'ro', file: 'ro.glb', label: 'Ro', height: 1.7 / 1.549, def: { startFrame: 92, endFrame: 398, syncEnd: 372, introFrom: 12, beatFrames: 17.476 } },
@@ -424,7 +430,7 @@ for (const ch of CHARS) ch.gltf.scene.traverse(o => {
 // the front of the chest. It moves with the skin. The print is small on purpose, so it looks soft like an old game texture.
 const TEE = { sleeve: 0.2, soft: 0.004, printY: 0.714, printW: 0.18 };      // T-pose metres: hem distance from the middle, edge softness, print centre and width
 for (const ch of CHARS) {
-  if (!ch.tee || ch.tee.loose) continue;
+  if (!ch.tee?.print || ch.tee.loose) continue;
   const map = await new THREE.TextureLoader().loadAsync('./assets/' + ch.tee.print);
   map.colorSpace = THREE.SRGBColorSpace; map.anisotropy = 4;
   let skin = null; ch.gltf.scene.traverse(o => { if (o.material?.name === 'mii_skin') skin = o.material.color; });
@@ -439,6 +445,108 @@ for (const ch of CHARS) {
     o.material = m;
   });
 }
+
+// ---------- tank tops ----------
+// A `tank` tee is painted on the body like the printed one: cloth inside the armholes and below the scooped neck, skin everywhere else.
+const TANK = { armpit: 0.69, strapY: 0.765, side: 0.13, strap: 0.070, neck: 0.040, front: 0.752, back: 0.790, rise: 0.085, trim: 0.007 };   // T-pose metres
+for (const ch of CHARS) {
+  if (!ch.tee?.tank) continue;
+  let skin = null; ch.gltf.scene.traverse(o => { if (o.material?.name === 'mii_skin') skin = o.material.color; });
+  ch.gltf.scene.traverse(o => {
+    if (o.material?.name !== 'mii_shirt') return;
+    o.geometry.setAttribute('tpose', o.geometry.attributes.position.clone());      // stretchBody() moves the points later
+    const m = new THREE.MeshStandardNodeMaterial({ name: 'mii_shirt', roughness: 0.9, metalness: 0, side: o.material.side });
+    const p = attribute('tpose', 'vec3'), x = p.x.abs();
+    const arm = mix(TANK.side, TANK.strap, smoothstep(TANK.armpit, TANK.strapY, p.y)).sub(x);                     // how far inside the armhole
+    const scoop = mix(TANK.back, TANK.front, step(0, p.z)).add(x.div(TANK.neck).pow(2).mul(TANK.rise)).sub(p.y);  // how far below the neckline
+    const inside = arm.min(scoop), cloth = uniform(new THREE.Color(ch.tee.color));
+    const trimmed = cloth.mul(mix(0.8, 1, smoothstep(TANK.trim - 0.002, TANK.trim, inside)));
+    m.colorNode = mix(uniform(skin), trimmed, smoothstep(-0.001, 0.001, inside));
+    o.material = m;
+  });
+}
+
+// ---------- baseball caps ----------
+// A `cap` is worn backwards: the brim points behind him and the strap's opening sits on the forehead. It is built on the Mii's own head in the T-pose,
+// and the hair is pressed flat under it, easing back to its own shape below the edge.
+const CAP = { front: 1.405, back: 1.325, top: 1.672, z: -0.040, rx: 0.345, rz: 0.372,         // edge heights at the forehead and the nape, crown, middle and radii
+  full: 2.5, press: 0.95, flare: 2.6,                                                           // how square the crown is; how tight the hair sits, and how fast it widens below
+  hole: { w: 0.095, h: 0.085, strap: 0.026 }, brim: { spread: 0.98, length: 0.215, drop: 0.20, curl: 0.05, thick: 0.012 }, seam: 0.72 };
+function addCap(ch) {
+  const root = ch.gltf.scene, head = root.getObjectByName('head'), v = new THREE.Vector3();
+  root.updateMatrixWorld(true);
+  const edgeY = z => THREE.MathUtils.lerp(CAP.back, CAP.front, THREE.MathUtils.clamp((z - CAP.z + CAP.rz) / (2 * CAP.rz), 0, 1));
+  const ring = u => Math.pow(Math.max(1 - Math.pow(u, CAP.full), 0), 1 / CAP.full);              // crown radius at height u (0 = edge, 1 = top)
+  // 1) the hair: cut into small triangles so it can bend, then everything outside the cap is pulled in
+  root.getObjectByName('EXP_hair')?.traverse(o => {
+    if (!o.isMesh) return;
+    let g = o.geometry.toNonIndexed();
+    for (let pass = 0; pass < 2; pass++) {
+      const next = new THREE.BufferGeometry();
+      for (const [name, a] of Object.entries(g.attributes)) {
+        const n = a.itemSize, out = new Float32Array(a.count * n * 4), at = (i, c) => a.array[i * n + c];
+        for (let t = 0, w = 0; t < a.count; t += 3) for (const [i, j] of [[0, 0], [0, 1], [2, 0], [0, 1], [1, 1], [1, 2], [2, 0], [1, 2], [2, 2], [0, 1], [1, 2], [2, 0]])
+          for (let c = 0; c < n; c++) out[w++] = (at(t + i, c) + at(t + j, c)) / 2;
+        next.setAttribute(name, new THREE.BufferAttribute(out, n));
+      }
+      g = next;
+    }
+    const P = g.attributes.position, inv = o.matrixWorld.clone().invert();
+    for (let i = 0; i < P.count; i++) {
+      v.fromBufferAttribute(P, i).applyMatrix4(o.matrixWorld);
+      const edge = edgeY(v.z), H = CAP.top - edge, h = v.y - edge;
+      if (h > 0) v.y = edge + H * 0.93 * (1 - Math.exp(-h / (H * 0.93)) * (1 - Math.min(h / H, 1) ** 4));
+      const limit = h > 0 ? CAP.press * ring((v.y - edge) / H) : CAP.press - h * CAP.flare;
+      const out = Math.hypot(v.x / CAP.rx, (v.z - CAP.z) / CAP.rz);
+      if (out > limit) { v.x *= limit / out; v.z = CAP.z + (v.z - CAP.z) * limit / out; }
+      v.applyMatrix4(inv); P.setXYZ(i, v.x, v.y, v.z);
+    }
+    o.geometry = g;
+  });
+  // 2) the cap: crown, button and brim in one mesh. `hole` measures from the middle of the opening, `seam` darkens the panel joins
+  const pos = [], cols = [], hole = [], index = [];
+  const point = (x, y, z, shade = 1, far = 9) => { pos.push(x, y, z); cols.push(shade, shade, shade); hole.push(far); return pos.length / 3 - 1; };
+  const quad = (a, b, c, d) => index.push(a, b, c, b, d, c);
+  const SIDES = 192, ROWS = 32;
+  for (let r = 0; r <= ROWS; r++) for (let c = 0; c <= SIDES; c++) {
+    const t = c / SIDES * Math.PI * 2, u = Math.sin(r / ROWS * Math.PI / 2), k = r === ROWS ? 0 : ring(u);
+    const z0 = CAP.z + CAP.rz * Math.cos(t), edge = edgeY(z0), up = u * (CAP.top - edge);
+    const x = CAP.rx * k * Math.sin(t), z = CAP.z + CAP.rz * k * Math.cos(t);
+    const far = Math.cos(t) > 0 ? Math.max(Math.hypot(x / CAP.hole.w, up / CAP.hole.h), up < CAP.hole.strap ? 9 : 0) : 9;
+    point(x, edge + up, z, c % (SIDES / 6) === 0 ? CAP.seam : 1, far);
+  }
+  for (let r = 0; r < ROWS; r++) for (let c = 0; c < SIDES; c++) { const a = r * (SIDES + 1) + c; quad(a, a + 1, a + SIDES + 1, a + SIDES + 2); }
+  const button = pos.length / 3;
+  for (let r = 0; r <= 6; r++) for (let c = 0; c <= 20; c++) {
+    const a = r / 6 * Math.PI / 2, t = c / 20 * Math.PI * 2; point(0.020 * Math.cos(a) * Math.sin(t), CAP.top - 0.003 + 0.014 * Math.sin(a), CAP.z + 0.020 * Math.cos(a) * Math.cos(t), 0.85);
+  }
+  for (let r = 0; r < 6; r++) for (let c = 0; c < 20; c++) { const a = button + r * 21 + c; quad(a, a + 1, a + 21, a + 22); }
+  const N = 48, M = 12, B = CAP.brim, sheet = [];
+  for (const under of [0, 1]) {
+    sheet.push(pos.length / 3);
+    for (let r = 0; r <= M; r++) for (let c = 0; c <= N; c++) {
+      const w = c / N * 2 - 1, t = Math.PI + w * B.spread, out = r / M * B.length * Math.sqrt(Math.max(1 - w ** 4, 0));
+      const x = (CAP.rx - 0.006) * Math.sin(t), z = CAP.z + (CAP.rz - 0.006) * Math.cos(t);
+      point(x * (1 + 0.25 * out), edgeY(z) + 0.012 - out * B.drop - B.curl * (x / CAP.rx) ** 2 * (out / B.length) - under * B.thick, z - out, under ? 0.6 : 1);
+    }
+  }
+  for (let r = 0; r < M; r++) for (let c = 0; c < N; c++) for (const under of [0, 1]) {
+    const a = sheet[under] + r * (N + 1) + c, b = a + N + 1;
+    if (under) quad(a, b, a + 1, b + 1); else quad(a, a + 1, b, b + 1);
+  }
+  for (let c = 0; c < N; c++) { const a = sheet[0] + M * (N + 1) + c, b = sheet[1] + M * (N + 1) + c; quad(a, a + 1, b, b + 1); }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('color', new THREE.Float32BufferAttribute(cols, 3));
+  g.setAttribute('hole', new THREE.Float32BufferAttribute(hole, 1));
+  g.setIndex(index); g.computeVertexNormals();
+  const m = new THREE.MeshStandardNodeMaterial({ name: 'mii_cap', color: ch.cap.color, roughness: 0.85, side: THREE.DoubleSide, vertexColors: true });
+  m.opacityNode = step(1, attribute('hole', 'float')); m.alphaTest = 0.5;
+  const cap = new THREE.Mesh(g, m);
+  cap.name = 'cap'; root.add(cap); cap.position.copy(root.worldToLocal(v.set(0, 0, 0))); root.updateMatrixWorld(true);
+  head.attach(cap);
+}
+for (const ch of CHARS) if (ch.cap) addCap(ch);
 
 // ---------- loose tees ----------
 // A `loose` tee is its own piece of cloth over the body: a boxy body and wide sleeves melted together, cut open at the neck, the sleeves and
@@ -602,6 +710,15 @@ const STRAIGHT = [ // the same for `shape: 'straight'`: loose all the way down w
   [0.170, 0.081, 0.000, 0.071, 0.090, 0.002],
   [0.122, 0.080, -0.016, 0.065, 0.088, 0.001],
 ];
+const SWEATS = [   // and for `shape: 'sweats'`: wide the whole way, bunching up on top of the shoe
+  [0.492, 0.046, 0.001, 0.091, 0.104, 0],
+  [0.450, 0.052, 0.001, 0.098, 0.107, 0.001],
+  [0.360, 0.068, 0.003, 0.095, 0.103, 0.002],
+  [0.250, 0.079, 0.006, 0.094, 0.103, 0.003],
+  [0.150, 0.081, -0.004, 0.092, 0.106, 0.004],
+  [0.090, 0.079, -0.014, 0.080, 0.106, 0.003],
+  [0.066, 0.079, -0.014, 0.068, 0.098, 0.002],
+];
 const SOCK_TOP = 0.15;                             // hidden inside the pants
 // three slanted stripes on both sides of the shoe and a heel tab, all in T-pose metres (the toe points to +z)
 const SHOE = { first: -0.046, gap: 0.027, width: 0.015, slant: -0.6, low: 0.022, high: 0.070, heelZ: -0.098, heelY: 0.058 };
@@ -610,7 +727,7 @@ function addBaggyPants(ch) {
   let legs = null; ch.gltf.scene.traverse(o => { if (o.isSkinnedMesh && o.material.name === 'mii_pants') legs = o; });
   if (!legs) return;
   const { position: P, skinIndex: J, skinWeight: W } = legs.geometry.attributes;
-  const cut = ch.pants.shape === 'straight' ? STRAIGHT : BAGGY;
+  const cut = { straight: STRAIGHT, sweats: SWEATS }[ch.pants.shape] ?? BAGGY;
   const shape = new THREE.CubicInterpolant(cut.map(b => -b[0]), cut.flatMap(b => b.slice(1)), 5, new Float32Array(5));
   const pos = [], joints = [], weights = [], index = [];
   const v = new THREE.Vector3();
@@ -665,7 +782,7 @@ function addBaggyPants(ch) {
     const along = p.z.add(p.y.mul(SHOE.slant)), side = step(0.45, normalGeometry.x.abs()).mul(within(p.y, SHOE.low, SHOE.high));
     let white = step(p.z, SHOE.heelZ).mul(within(p.y, SHOE.heelY, SHOE_TOP - 0.006));
     for (let i = 0; i < 3; i++) white = white.max(side.mul(within(along, SHOE.first + i * SHOE.gap, SHOE.first + i * SHOE.gap + SHOE.width)));
-    const shoe = mix(tint(ch.pants.shoes.color), tint(ch.pants.shoes.stripes), white);
+    const shoe = mix(tint(ch.pants.shoes.color), tint(ch.pants.shoes.stripes ?? ch.pants.shoes.color), white);
     under.colorNode = mix(mix(shoe, tint(0x0a0a0b), step(SHOE_TOP, p.y)), uniform(cloth.material.color), step(SOCK_TOP, p.y));
   }
   legs.material = under;
@@ -1360,10 +1477,12 @@ class Dancer {
   }
   mocapFrame() {                              // the mocap frame on show, or null when not dancing
     if (this.state === 'scrub') return scrub.frame;
-    return this.state === 'dance' ? this.char.tune.startFrame + (this.actions.dance.time - this.introT()) * 30 : null;
+    return this.state === 'dance' ? this.char.tune.startFrame + (this.actions.dance.time - this.runUp()) * 30 : null;
   }
-  introT() { return introOf(this.char.tune); }                                  // seconds of unsynced mocap run-up before this character's synced start
-  danceEnd() { return this.danceStart + (loopDance ? Infinity : (this.danceDur - this.introT()) / this.rate()); }   // music time when the choreography is over
+  runUp() { return introOf(this.char.tune); }                                   // seconds of mocap before this character's synced start
+  introRate() { return this.char.introSync ? this.rate() : 1; }                 // the run-up plays at the mocap's own speed, or at the song's tempo with `introSync`
+  introT() { return this.runUp() / this.introRate(); }                          // how long the run-up takes on the floor
+  danceEnd() { return this.danceStart + (loopDance ? Infinity : (this.danceDur - this.runUp()) / this.rate()); }   // music time when the choreography is over
   curtain(start) { return start - this.introT() - ENTER_TIME; }                 // music time to be on the spot for a dance whose synced start is `start`
   rate() { return speed * this.char.tune.beatFrames / MOCAP_BEAT_FRAMES; }      // playback rate: the song's tempo fit, scaled for this character's own mocap beat
   get room() { return this.char.rooms[this.danceName]; }
@@ -1549,7 +1668,7 @@ class Dancer {
     if (this.waitUntil !== null && (musicTime() >= this.waitUntil || musicTime() < this.waitUntil - 2 * BAR)) { this.waitUntil = null; this.setState('dance', FADE, ENTER_TIME); }
     if (this.state === 'scrub') this.actions.scrub.time = scrub.frame / 30;
     if (this.state === 'dance') {
-      const S = this.introT(), spd = this.rate();
+      const S = this.runUp(), spd = this.rate();
       const loop = (this.danceDur - S) / spd;   // real seconds from the synced start to the end of the clip
       const el = musicTime() - this.danceStart;   // 0 = the synced start; negative = the run-up before it
       if (loopDance) {
@@ -1561,8 +1680,8 @@ class Dancer {
         if (cypher.on) cypher.finished(this);                 // back to the ring; the next dancer takes the middle
         else if (wander) this.wanderOff(); else this.setState('idle', FADE, RETURN_TIME);   // walk off, or settle back to idle
       } else {
-        // before the synced start: original mocap speed; from the synced start on: tempo-fitted speed
-        const tc = el < 0 ? S + Math.max(el, -S) : S + el * spd;
+        // before the synced start: original mocap speed (unless `introSync`); from the synced start on: tempo-fitted speed
+        const tc = el < 0 ? S + Math.max(el * this.introRate(), -S) : S + el * spd;
         this.actions.dance.time = Math.min(this.danceDur, Math.max(0, tc));
         this.danceFrac = Math.max(0, el) / loop;
       }
