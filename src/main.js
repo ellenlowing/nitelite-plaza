@@ -11,6 +11,7 @@ const CHAR_DEFS = [   // the lobby's characters: each has its own model, mocap d
   { id: 'ellen', file: 'mii.glb', label: 'Ellen', def: { startFrame: 158, endFrame: 463, syncEnd: 463, introFrom: 8, beatFrames: 18.15 },
     // her own tee: brown, short sleeves, print on the chest (traced from her reference video)
     wrists: 25,      // her mocap holds both wrists bent about 45 degrees the whole time; straightenWrists() takes that out
+    slimArms: 0.8,   // forearms this much thinner, to match her upper arms
     clearArms: true, // her arms brush through her body in the run-up, waiting and walking; clearArms() moves them just outside it
     tee: { color: 0x7a4a42, print: 'ellen-tee.png' },
     pants: { color: 0x3d3838 } },      // wide charcoal pants, gathered at the ankle
@@ -341,6 +342,26 @@ function stretchBody(ch, addY) {
   ch.legs = kLeg;
   console.info(`stretchBody: ${ch.label} +${addY.toFixed(3)} m, legs x${kLeg.toFixed(2)}, torso x${kTorso.toFixed(2)}, arms x${kArm.toFixed(2)}`);
 }
+
+// ---------- slimmer arms ----------
+// A Mii's upper arm thins out as it hangs down from the T-pose while the forearm keeps its full width, so a bare arm steps out at the elbow.
+// `slimArms` thins the arm from above the elbow to the wrist; the shoulder and the fist keep their size.
+function slimArms(ch) {
+  let shirt = null; ch.gltf.scene.traverse(o => { if (o.isSkinnedMesh && o.material.name === 'mii_shirt') shirt = o; });
+  if (!shirt) return;
+  const P = shirt.geometry.attributes.position, { smoothstep } = THREE.MathUtils, box = [Infinity, -Infinity, Infinity, -Infinity];
+  for (let i = 0; i < P.count; i++) {                      // the middle of the arm, from a stretch of plain forearm
+    const x = Math.abs(P.getX(i)), y = P.getY(i), z = P.getZ(i);
+    if (x > 0.3 && x < 0.4) { box[0] = Math.min(box[0], y); box[1] = Math.max(box[1], y); box[2] = Math.min(box[2], z); box[3] = Math.max(box[3], z); }
+  }
+  const cy = (box[0] + box[1]) / 2, cz = (box[2] + box[3]) / 2;
+  for (let i = 0; i < P.count; i++) {
+    const x = Math.abs(P.getX(i)), k = 1 - (1 - ch.slimArms) * smoothstep(x, 0.18, 0.28) * (1 - smoothstep(x, 0.415, 0.45));
+    if (k < 1) P.setXYZ(i, P.getX(i), cy + (P.getY(i) - cy) * k, cz + (P.getZ(i) - cz) * k);
+  }
+  P.needsUpdate = true;
+}
+for (const ch of CHARS) if (ch.slimArms) slimArms(ch);
 
 // ---------- wrists ----------
 // Mocap can read the hands at a constant angle to the forearms, which looks like a twisted wrist on a Mii's round fists. For a character
@@ -858,7 +879,7 @@ function clearArms(clip, frames = Infinity) {
   fresh();
   // the torso's outline in the T-pose: half width, front and back every 3 cm of height
   const { position: P, skinIndex: J, skinWeight: W } = shirt.geometry.attributes, { bones: B, boneInverses: inv } = shirt.skeleton;
-  const STEP = 0.03, outline = new Map(), v = V();
+  const armR = ARM_R * (ctx.slimArms ?? 1), STEP = 0.03, outline = new Map(), v = V();
   for (let i = 0; i < P.count; i++) {
     let top = 0; for (let k = 1; k < 4; k++) if (W.getComponent(i, k) > W.getComponent(i, top)) top = k;
     if (!/hip|spine/.test(B[J.getComponent(i, top)].name)) continue;
@@ -903,7 +924,7 @@ function clearArms(clip, frames = Infinity) {
       const [S, E, H] = a.bones.map(posOf), dw = V(), de = V(), base = a.bones[0].quaternion.clone();
       for (let pass = 0; pass < 12; pass++) {
         const e = posOf(a.bones[1]), h = posOf(a.bones[2]), fist = V().set(0, FIST_AT, 0).applyMatrix4(a.bones[2].matrixWorld), w = V(), x = V();
-        let deep = Math.max(out(fist, FIST_R, w), out(h, ARM_R, w), out(e.clone().lerp(h, 0.6), ARM_R, w), out(e.clone().lerp(h, 0.3), ARM_R, x), out(e, ARM_R, x));
+        let deep = Math.max(out(fist, FIST_R, w), out(h, armR, w), out(e.clone().lerp(h, 0.6), armR, w), out(e.clone().lerp(h, 0.3), armR, x), out(e, armR, x));
         if (deep < 0.002) break;
         dw.addScaledVector(w, 0.45); de.addScaledVector(x, 0.8); if (!w.lengthSq()) dw.addScaledVector(x, 0.25);
         swing(a.bones, base, S, E, H, dw, de);
