@@ -15,6 +15,11 @@
   #nowPlaying { position: fixed; left: 18px; bottom: 64px; color: #fff; font: 600 12px inherit; text-shadow: 0 1px 4px rgba(0,0,0,.5); pointer-events: none; }
   #toolsBtn { position: fixed; left: 150px; bottom: 16px; padding: 10px 14px; border: 0; border-radius: 999px; background: #ffffffcc; color: #17324d; font: 600 14px inherit; cursor: pointer; box-shadow: 0 2px 10px rgba(0,0,0,.25); }
   #cypherBtn { position: fixed; left: 260px; bottom: 16px; padding: 10px 14px; border: 0; border-radius: 999px; background: #ffffffcc; color: #17324d; font: 600 14px inherit; cursor: pointer; box-shadow: 0 2px 10px rgba(0,0,0,.25); }
+  #groupBtn { position: fixed; left: 390px; bottom: 16px; padding: 10px 14px; border: 0; border-radius: 999px; background: #ffd23f; color: #3a2a00; font: 600 14px inherit; white-space: nowrap; cursor: pointer; box-shadow: 0 2px 10px rgba(0,0,0,.25); }
+  #count { position: fixed; left: 0; right: 0; top: 4vh; text-align: center; color: #fff; font-weight: 800; font-size: 34px; text-shadow: 0 2px 12px rgba(0,0,0,.45); pointer-events: none; }
+  #count.big { font-size: 84px; line-height: 1; color: #ffd23f; }
+  #count.pop { animation: pop .25s ease-out; }
+  @keyframes pop { from { transform: scale(1.5); opacity: 0; } }
   #labels { position: fixed; inset: 0; pointer-events: none; overflow: hidden; }
   .tag { position: absolute; left: 0; top: 0; padding: 3px 10px; border-radius: 999px; background: #0b1b2bb0; color: #fff; font: 600 12px inherit; white-space: nowrap; }
   .tag.on { background: #ffd23f; color: #3a2a00; }
@@ -45,10 +50,12 @@
 </script>
 </head>
 <body>
-<div id="hud"><h1>Mii Lobby</h1><p>Dance cypher: everyone rings the floor and takes a turn in the middle. Click a dancer to select them, click the floor to send them there. C toggles the cypher. Drag to orbit, scroll to zoom.</p></div>
+<div id="hud"><h1>Mii Lobby</h1><p>Dance cypher: everyone rings the floor and takes a turn in the middle. Click a dancer to select them, click the floor to send them there. G starts a group dance, C toggles the cypher. Drag to orbit, scroll to zoom.</p></div>
 <div id="status">loading…</div>
 <button id="cypherBtn">◎ Cypher</button>
+<button id="groupBtn" title="G">★ Group dance</button>
 <div id="labels"></div>
+<div id="count" aria-live="polite"></div>
 <button id="toolsBtn">⚙ Sync tools</button>
 <div id="tools">
   <h2>Sync tools <span style="opacity:.6;font-weight:400">(press D)</span></h2>
