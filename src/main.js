@@ -1,5 +1,5 @@
 import * as THREE from 'three/webgpu';
-import { mix, normalGeometry, positionGeometry, smoothstep, step, texture, uniform, vec2 } from 'three/tsl';
+import { attribute, mix, normalGeometry, positionGeometry, smoothstep, step, texture, uniform, vec2 } from 'three/tsl';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
@@ -23,7 +23,11 @@ const CHAR_DEFS = [   // the lobby's characters: each has its own model, mocap d
   // The synced start (82) is half a beat before the eight-count "1" at 2.94 s; two eight-counts take him to 362, then he jumps and settles.
   // travelGain: his steps cover twice the ground the shared travel setting gives, so his slides read like they do in the video.
   // keepLean: his forward leans are real moves (the crouch at 7 s, the fist swing at 9 s), so the lean fix leaves his torso alone.
-  { id: 'dylan', file: 'dylan.glb', label: 'Dylan', height: 73 / 61, def: { startFrame: 82, endFrame: 403, syncEnd: 362, introFrom: 12, beatFrames: 17.476 }, travelGain: 2, keepLean: true },
+  { id: 'dylan', file: 'dylan.glb', label: 'Dylan', height: 73 / 61, def: { startFrame: 82, endFrame: 403, syncEnd: 362, introFrom: 12, beatFrames: 17.476 }, travelGain: 2, keepLean: true,
+    // his outfit from photos of him battling: big pale tee, loose slate pants that stop above black socks, black shoes with three white
+    // stripes, and the green event wristband on his right wrist
+    tee: { color: 0xc6d1ca, loose: true, wristband: 0x4fc95a },
+    pants: { color: 0x39434f, shape: 'straight', shoes: { color: 0x17171a, stripes: 0xf2f2ee } } },
 ];
 const CYPHER = params.get('cypher') !== '0';      // dance cypher: dancers ring the floor and take turns in the middle (?cypher=0 for the free-roam lobby)
 const CYPHER_R = 2.8;                               // ring radius, metres
@@ -336,12 +340,6 @@ function stretchBody(ch, addY) {
   ch.legs = kLeg;
   console.info(`stretchBody: ${ch.label} +${addY.toFixed(3)} m, legs x${kLeg.toFixed(2)}, torso x${kTorso.toFixed(2)}, arms x${kArm.toFixed(2)}`);
 }
-const HEAD_TOP = headTop(CHARS[0].gltf.scene);         // Ellen sets the scale
-for (const ch of CHARS) {
-  const add = ch.height ? ch.height * HEAD_TOP - headTop(ch.gltf.scene) : 0;
-  ch.legs = 1; ch.tall = Math.max(add, 0);
-  if (add > 0.01) stretchBody(ch, add);
-}
 
 // ---------- wrists ----------
 // Mocap can read the hands at a constant angle to the forearms, which looks like a twisted wrist on a Mii's round fists. For a character
@@ -393,7 +391,7 @@ for (const ch of CHARS) ch.gltf.scene.traverse(o => {
 // the front of the chest. It moves with the skin. The print is small on purpose, so it looks soft like an old game texture.
 const TEE = { sleeve: 0.2, soft: 0.004, printY: 0.714, printW: 0.18 };      // T-pose metres: hem distance from the middle, edge softness, print centre and width
 for (const ch of CHARS) {
-  if (!ch.tee) continue;
+  if (!ch.tee || ch.tee.loose) continue;
   const map = await new THREE.TextureLoader().loadAsync('./assets/' + ch.tee.print);
   map.colorSpace = THREE.SRGBColorSpace; map.anisotropy = 4;
   let skin = null; ch.gltf.scene.traverse(o => { if (o.material?.name === 'mii_skin') skin = o.material.color; });
@@ -409,6 +407,128 @@ for (const ch of CHARS) {
   });
 }
 
+// ---------- loose tees ----------
+// A `loose` tee is its own piece of cloth over the body: a boxy body and wide sleeves melted together, cut open at the neck, the sleeves and
+// the hem, and moved by the same bones as the body inside it (no cloth simulation). The body underneath becomes bare arms.
+const LOOSE = {    // T-pose metres
+  hem: 0.43, neck: 0.868, cuff: 0.24, cell: 0.01, blend: 0.035,
+  body: [[0.40, 0.160, 0.132], [0.50, 0.153, 0.132], [0.62, 0.140, 0.130], [0.72, 0.128, 0.114], [0.80, 0.114, 0.090], [0.85, 0.078, 0.070], [0.90, 0.056, 0.058]],   // height, half width, half depth
+  sleeve: { y: 0.772, drop: 0.07, r0: 0.058, r1: 0.084 },       // middle at the shoulder, how much it hangs per metre, radius at the shoulder and at the cuff
+  follow: 0.19,                                                 // sleeves only follow the arm up to here, so a bent elbow never creases them
+  skinFrom: 0.15, band: [0.390, 0.410],                         // where the bare arm starts, and the wristband
+  armsOut: 9,                                                   // degrees the arms hang further out when he stands or walks, to clear the wide tee
+};
+function addLooseTee(ch) {
+  const body = [];
+  let shirt = null, skinColor = null;
+  ch.gltf.scene.traverse(o => {
+    if (o.material?.name === 'mii_skin') skinColor = o.material.color;
+    if (!o.isSkinnedMesh || !/^mii_(shirt|pants)$/.test(o.material.name)) return;
+    if (o.material.name === 'mii_shirt') shirt = o;
+    const { position: P, skinIndex: J, skinWeight: W } = o.geometry.attributes;
+    for (let i = 0; i < P.count; i++) if (P.getY(i) > 0.3) body.push([P.getX(i), P.getY(i), P.getZ(i), J, W, i]);
+  });
+  if (!shirt) return;
+  const { hem, neck, cuff, cell, blend, sleeve } = LOOSE;
+  const shape = new THREE.CubicInterpolant(LOOSE.body.map(b => b[0]), LOOSE.body.flatMap(b => b.slice(1)), 2, new Float32Array(2));
+  const torso = (x, y, z) => {
+    const [w, d] = shape.evaluate(y), t = Math.atan2(z / d, x / w), low = THREE.MathUtils.smoothstep(0.72 - y, 0, 0.25);
+    return (Math.pow(Math.abs(x / w) ** 2.5 + Math.abs(z / d) ** 2.5, 0.4) - 1) * Math.min(w, d) - 0.004 * low * (Math.cos(t * 7 + 0.8) + 0.5 * Math.cos(t * 12 + y * 9));
+  };
+  const arm = (x, y, z) => {
+    const a = Math.abs(x), u = THREE.MathUtils.clamp((a - 0.1) / (cuff - 0.1), 0, 1.2), r = THREE.MathUtils.lerp(sleeve.r0, sleeve.r1, u);
+    return Math.hypot(y - sleeve.y + sleeve.drop * a, z - 0.001, Math.min(a - 0.06, 0)) - r;
+  };
+  const cloth = (x, y, z) => {                                    // below zero inside; the two shapes melt together over `blend`
+    const a = torso(x, y, z), b = arm(x, y, z), h = Math.max(blend - Math.abs(a - b), 0) / blend;
+    return Math.min(a, b) - h * h * blend / 4;
+  };
+  // surface nets: one point in every grid cell the surface passes through, joined up across the grid edges it crosses
+  const nx = 2 * Math.round(cuff / cell) + 3, ny = Math.round((neck - hem) / cell) + 3, nz = 36;
+  const X = i => (i - (nx - 1) / 2) * cell, Y = j => hem + (j - 1) * cell, Z = k => (k - (nz - 1) / 2) * cell;
+  const at = (i, j, k) => i + nx * (j + ny * k), field = new Float32Array(nx * ny * nz);
+  for (let k = 0; k < nz; k++) for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) field[at(i, j, k)] = cloth(X(i), Y(j), Z(k));
+  const point = new Map(), pos = [], index = [], links = [];
+  for (let k = 0; k < nz - 1; k++) for (let j = 0; j < ny - 1; j++) for (let i = 0; i < nx - 1; i++) {
+    let sx = 0, sy = 0, sz = 0, n = 0;
+    for (let e = 0; e < 12; e++) {
+      const axis = e >> 2, p = [0, 0, 0]; p[(axis + 1) % 3] = e & 1; p[(axis + 2) % 3] = (e >> 1) & 1;
+      const q = p.slice(); q[axis] = 1;
+      const a = field[at(i + p[0], j + p[1], k + p[2])], b = field[at(i + q[0], j + q[1], k + q[2])];
+      if (a < 0 === b < 0) continue;
+      p[axis] = a / (a - b); sx += p[0]; sy += p[1]; sz += p[2]; n++;
+    }
+    if (!n) continue;
+    // the outermost cells are the cut edges: line their points up so the hems are straight
+    const x = i === 0 ? -cuff : i === nx - 2 ? cuff : X(i + sx / n), y = j === 0 ? hem : j === ny - 2 ? neck : Y(j + sy / n);
+    point.set(at(i, j, k), pos.length / 3); pos.push(x, y, Z(k + sz / n)); links.push(new Set());
+  }
+  const step3 = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+  for (let k = 1; k < nz - 1; k++) for (let j = 0; j < ny - 1; j++) for (let i = 0; i < nx - 1; i++) for (let axis = 0; axis < 3; axis++) {
+    const a = field[at(i, j, k)], [dx, dy, dz] = step3[axis], b = field[at(i + dx, j + dy, k + dz)];
+    if (a < 0 === b < 0) continue;
+    const u = step3[(axis + 1) % 3], v = step3[(axis + 2) % 3];
+    const c = [[0, 0], [1, 0], [1, 1], [0, 1]].map(([m, n]) => {
+      const p = [i - m * u[0] - n * v[0], j - m * u[1] - n * v[1], k - m * u[2] - n * v[2]];
+      return p.some(q => q < 0) ? undefined : point.get(at(...p));
+    });
+    if (c.includes(undefined)) continue;
+    if (a < 0) index.push(c[0], c[2], c[1], c[0], c[3], c[2]); else index.push(c[0], c[1], c[2], c[0], c[2], c[3]);
+    for (let e = 0; e < 4; e++) { links[c[e]].add(c[(e + 1) % 4]); links[c[(e + 1) % 4]].add(c[e]); }
+  }
+  // each point follows the bit of body it covers, then the weights are softened so the cloth bends in a curve
+  let skin = links.map((_, p) => {
+    const x = pos[p * 3], y = pos[p * 3 + 1], z = pos[p * 3 + 2], onArm = arm(x, y, z) < torso(x, y, z);
+    const to = onArm ? [THREE.MathUtils.clamp(x, -LOOSE.follow, LOOSE.follow), sleeve.y + (y - sleeve.y) * 0.5, z * 0.5] : [x * 0.7, y, z * 0.8];
+    let best = null, near = Infinity;
+    for (const q of body) { const d = (q[0] - to[0]) ** 2 + (q[1] - to[1]) ** 2 + (q[2] - to[2]) ** 2; if (d < near) { near = d; best = q; } }
+    const w = new Map(), [, , , J, W, i] = best;
+    for (let c = 0; c < 4; c++) { const g = W.getComponent(i, c); if (g > 0) w.set(J.getComponent(i, c), (w.get(J.getComponent(i, c)) ?? 0) + g); }
+    return w;
+  });
+  for (let pass = 0; pass < 8; pass++) skin = skin.map((own, p) => {
+    const w = new Map(), all = [own, ...[...links[p]].map(n => skin[n])];
+    for (const n of all) for (const [j, g] of n) w.set(j, (w.get(j) ?? 0) + g / all.length);
+    return w;
+  });
+  const joints = [], weights = [];
+  for (const w of skin) {
+    const top = [...w].sort((a, b) => b[1] - a[1]).slice(0, 4), sum = top.reduce((a, x) => a + x[1], 0);
+    while (top.length < 4) top.push([0, 0]);
+    for (const [j, g] of top) { joints.push(j); weights.push(g / sum); }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(joints, 4));
+  g.setAttribute('skinWeight', new THREE.Float32BufferAttribute(weights, 4));
+  g.setIndex(index); g.computeVertexNormals();
+  const tee = new THREE.SkinnedMesh(g, new THREE.MeshStandardMaterial({ name: 'mii_loose_tee', color: ch.tee.color, roughness: 0.95, side: THREE.DoubleSide }));
+  tee.name = 'loose_tee';
+  tee.position.copy(shirt.position); tee.quaternion.copy(shirt.quaternion); tee.scale.copy(shirt.scale);
+  // the body inside: cloth-coloured where the tee covers it, bare arms past that. `tpose` remembers each point's place before stretchBody()
+  shirt.geometry.setAttribute('tpose', shirt.geometry.attributes.position.clone());
+  const under = new THREE.MeshStandardNodeMaterial({ name: 'mii_shirt', roughness: shirt.material.roughness, metalness: 0, side: shirt.material.side });
+  const px = attribute('tpose', 'vec3').x;
+  under.colorNode = mix(uniform(tee.material.color), uniform(skinColor), step(LOOSE.skinFrom, px.abs()));
+  if (ch.tee.wristband) under.colorNode = mix(under.colorNode, uniform(new THREE.Color(ch.tee.wristband)), step(LOOSE.band[0], px.negate()).mul(step(px.negate(), LOOSE.band[1])));   // his right is -x
+  shirt.material = under;
+  shirt.parent.add(tee); tee.bind(shirt.skeleton, shirt.bindMatrix);
+  // hang the arms a little wider in the idle and the walk; the dances keep every arm where the mocap has it
+  const root = ch.gltf.scene, q = new THREE.Quaternion(), forward = new THREE.Vector3(0, 0, 1);
+  root.updateMatrixWorld(true);
+  for (const [s, dir] of [['L', 1], ['R', -1]]) {
+    const parent = root.getObjectByName('bicep' + s).parent.getWorldQuaternion(new THREE.Quaternion());
+    const out = parent.clone().invert().multiply(new THREE.Quaternion().setFromAxisAngle(forward, dir * THREE.MathUtils.degToRad(LOOSE.armsOut))).multiply(parent);
+    for (const clip of ch.gltf.animations) {
+      const t = !ch.danceNames.includes(clip.name) && clip.tracks.find(x => x.name === `bicep${s}.quaternion`);
+      if (!t) continue;
+      t.values = t.values.slice();
+      for (let i = 0; i < t.values.length; i += 4) q.fromArray(t.values, i).premultiply(out).toArray(t.values, i);
+    }
+  }
+}
+for (const ch of CHARS) if (ch.tee?.loose) addLooseTee(ch);
+
 // ---------- baggy pants ----------
 // The Mii's own pants are skin-tight and one piece with the shoes. A character with `pants` gets a loose leg over each of them: an open tube
 // from the waist, full around the knee and gathered in at the ankle, moved by the same bones as the leg inside it (no cloth simulation).
@@ -420,12 +540,24 @@ const BAGGY = [    // T-pose metres, left leg: height, middle x, middle z, half 
   [0.160, 0.083, 0.000, 0.092, 0.104, 0.003],
   [0.095, 0.079, -0.022, 0.062, 0.088, 0.001],
 ];
+const STRAIGHT = [ // the same for `shape: 'straight'`: loose all the way down with a slight taper, ending above the ankle
+  [0.492, 0.046, 0.001, 0.092, 0.104, 0],
+  [0.450, 0.050, 0.001, 0.096, 0.105, 0.001],
+  [0.360, 0.068, 0.004, 0.084, 0.092, 0.002],
+  [0.250, 0.081, 0.012, 0.077, 0.088, 0.003],
+  [0.170, 0.081, 0.000, 0.071, 0.090, 0.002],
+  [0.122, 0.080, -0.016, 0.065, 0.088, 0.001],
+];
+const SOCK_TOP = 0.15;                             // hidden inside the pants
+// three slanted stripes on both sides of the shoe and a heel tab, all in T-pose metres (the toe points to +z)
+const SHOE = { first: -0.046, gap: 0.027, width: 0.015, slant: -0.6, low: 0.022, high: 0.070, heelZ: -0.098, heelY: 0.058 };
 const PANT_ROWS = 28, PANT_SIDES = 48;
 function addBaggyPants(ch) {
   let legs = null; ch.gltf.scene.traverse(o => { if (o.isSkinnedMesh && o.material.name === 'mii_pants') legs = o; });
   if (!legs) return;
   const { position: P, skinIndex: J, skinWeight: W } = legs.geometry.attributes;
-  const shape = new THREE.CubicInterpolant(BAGGY.map(b => -b[0]), BAGGY.flatMap(b => b.slice(1)), 5, new Float32Array(5));
+  const cut = ch.pants.shape === 'straight' ? STRAIGHT : BAGGY;
+  const shape = new THREE.CubicInterpolant(cut.map(b => -b[0]), cut.flatMap(b => b.slice(1)), 5, new Float32Array(5));
   const pos = [], joints = [], weights = [], index = [];
   const v = new THREE.Vector3();
   for (const side of [1, -1]) {
@@ -434,7 +566,7 @@ function addBaggyPants(ch) {
     for (let i = 0; i < P.count; i++) { v.fromBufferAttribute(P, i); if (v.x * side >= -1e-4 && v.y > 0.085) inner.push([v.x * side, v.y, v.z, i]); }
     let skin = [];                                                  // per point: bone -> weight
     for (let r = 0; r <= PANT_ROWS; r++) {
-      const y = THREE.MathUtils.lerp(BAGGY[0][0], BAGGY[BAGGY.length - 1][0], r / PANT_ROWS);
+      const y = THREE.MathUtils.lerp(cut[0][0], cut[cut.length - 1][0], r / PANT_ROWS);
       const [cx, cz, rx, rz, fold] = shape.evaluate(-y);
       for (let c = 0; c < PANT_SIDES; c++) {
         const t = c / PANT_SIDES * Math.PI * 2, f = 1 + fold / rx * (Math.cos(t * 7 + 0.6) + 0.5 * Math.cos(t * 11 + 2));
@@ -474,10 +606,26 @@ function addBaggyPants(ch) {
   // the tight pants underneath take the cloth's colour, so they never show through at the waist; the shoes keep theirs
   const under = new THREE.MeshStandardNodeMaterial({ name: 'mii_pants', roughness: 0.9, metalness: 0, side: legs.material.side });
   under.colorNode = mix(uniform(legs.material.color), uniform(cloth.material.color), step(SHOE_TOP, positionGeometry.y));
+  if (ch.pants.shoes) {
+    const p = positionGeometry, tint = c => uniform(new THREE.Color(c)), within = (v, a, b) => step(a, v).mul(step(v, b));
+    const along = p.z.add(p.y.mul(SHOE.slant)), side = step(0.45, normalGeometry.x.abs()).mul(within(p.y, SHOE.low, SHOE.high));
+    let white = step(p.z, SHOE.heelZ).mul(within(p.y, SHOE.heelY, SHOE_TOP - 0.006));
+    for (let i = 0; i < 3; i++) white = white.max(side.mul(within(along, SHOE.first + i * SHOE.gap, SHOE.first + i * SHOE.gap + SHOE.width)));
+    const shoe = mix(tint(ch.pants.shoes.color), tint(ch.pants.shoes.stripes), white);
+    under.colorNode = mix(mix(shoe, tint(0x0a0a0b), step(SHOE_TOP, p.y)), uniform(cloth.material.color), step(SOCK_TOP, p.y));
+  }
   legs.material = under;
   legs.parent.add(cloth); cloth.bind(legs.skeleton, legs.bindMatrix);
 }
 for (const ch of CHARS) if (ch.pants) addBaggyPants(ch);
+
+// everyone is dressed, so now make the tall ones tall: the clothes stretch with the body
+const HEAD_TOP = headTop(CHARS[0].gltf.scene);         // Ellen sets the scale
+for (const ch of CHARS) {
+  const add = ch.height ? ch.height * HEAD_TOP - headTop(ch.gltf.scene) : 0;
+  ch.legs = 1; ch.tall = Math.max(add, 0);
+  if (add > 0.01) stretchBody(ch, add);
+}
 
 // ---------- blinking ----------
 // Eyes are flat textures, so a blink swaps in frames with the lid lower. Frame 0 is the model's own texture; the others are drawn from
