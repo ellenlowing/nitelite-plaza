@@ -1,7 +1,7 @@
 # Stage 1: bake a character's face-sprite textures + flat colours into export-ready EXP_* meshes (same method as the first Mii)
 #   TEX_DIR=/path/tex OUT=/path/stage1.blend blender -b character.blend --python 1_bake_export_meshes.py
 # The input blend is never overwritten (OUT must differ). Features left on "none" in the Mii Maker are skipped.
-# Beards, glasses, mustaches and wrinkles are not exported, even when they are picked in the blend.
+# Beards, mustaches and wrinkles are not exported, even when they are picked in the blend.
 import bpy, numpy as np, os, json
 sc=bpy.context.scene; m=bpy.data.objects["Mii Armature"]
 if bpy.context.mode!='OBJECT': bpy.ops.object.mode_set(mode='OBJECT')     # the file may have been saved in pose mode
@@ -35,7 +35,7 @@ bpy.context.view_layer.update(); dg=bpy.context.evaluated_depsgraph_get()
 col=bpy.data.collections.get("Mii Export") or bpy.data.collections.new("Mii Export")
 if col.name not in sc.collection.children: sc.collection.children.link(col)
 IDX={}
-parts=["body","head","hair","eye.L","eye.R","eyebrow.L","eyebrow.R","mouth","nose","makeup"]
+parts=["body","head","hair","eye.L","eye.R","eyebrow.L","eyebrow.R","mouth","nose","makeup","glasses"]
 def picked(n):               # a feature left on "none" evaluates to a stub with the "none" material
     return "none" not in {mt.name for mt in bpy.data.objects[n].evaluated_get(dg).data.materials if mt}
 parts=[n for n in parts if picked(n)]
@@ -74,7 +74,7 @@ sc.render.engine='CYCLES'; sc.cycles.samples=1; sc.cycles.device='CPU'
 try: sc.cycles.use_denoising=False
 except: pass
 sc.render.bake.margin=4; sc.render.bake.use_clear=True
-sprite_parts={"eye.L":("mii eye",512),"eye.R":("mii eye",512),"eyebrow.L":("mii eyebrow",512),"eyebrow.R":("mii eyebrow",512),"mouth":("mii mouth",1024),"nose":("mii nose",1024),"makeup":("mii makeup",1024)}
+sprite_parts={"eye.L":("mii eye",512),"eye.R":("mii eye",512),"eyebrow.L":("mii eyebrow",512),"eyebrow.R":("mii eyebrow",512),"mouth":("mii mouth",1024),"nose":("mii nose",1024),"makeup":("mii makeup",1024),"glasses":("mii glasses",1024)}
 def prep_temp(orig,img):
     t=orig.copy(); t.name="BAKE_"+orig.name; nt=t.node_tree
     pr=[n for n in nt.nodes if n.type=='BSDF_PRINCIPLED']; gtree=None

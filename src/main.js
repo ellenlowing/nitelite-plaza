@@ -26,6 +26,12 @@ const CHAR_DEFS = [   // the lobby's characters: each has its own model, mocap d
   // travelGain: his steps cover twice the ground the shared travel setting gives, so his slides read like they do in the video.
   // keepLean: his forward leans are real moves (the crouch at 7 s, the fist swing at 9 s), so the lean fix leaves his torso alone.
   { id: 'dylan', file: 'dylan.glb', label: 'Dylan', height: 73 / 61, def: { startFrame: 82, endFrame: 403, syncEnd: 362, introFrom: 12, beatFrames: 17.476 }, travelGain: 2, keepLean: true },
+  // Ro danced to Planet Bump too (his video's audio starts 33.457 s into the track, and mocap frame f is video time (f - 3) / 30 s).
+  // Two eight-counts from half a beat before the "1" at 3.27 s take him to 372, then he jumps: his heels meet at 383, on the next "1".
+  { id: 'ro', file: 'ro.glb', label: 'Ro', height: 1.7 / 1.549, def: { startFrame: 92, endFrame: 398, syncEnd: 372, introFrom: 12, beatFrames: 17.476 } },
+  // The same Ro with his second take, also to Planet Bump: his video's audio starts 49.026 s into the track, mocap frame f is video time (f - 3) / 30 s.
+  // The "1" at 1.68 s puts the synced start at 45; two eight-counts take him to 324, then his hands come down from behind his head.
+  { id: 'ro2', file: 'ro2.glb', label: 'Ro 2', height: 1.7 / 1.549, def: { startFrame: 45, endFrame: 339, syncEnd: 324, introFrom: 5, beatFrames: 17.476, rev: 2 } },
 ];
 const CYPHER = params.get('cypher') !== '0';      // dance cypher: dancers ring the floor and take turns in the middle (?cypher=0 for the free-roam lobby)
 const CYPHER_R = 2.8;                               // ring radius, metres
@@ -514,7 +520,9 @@ const EYES = {
   // wing: the second lash at the outer corner
   dylan: { lash: { width: 39, open: [66, 292, 225, 106, 338, 291], shut: [66, 300, 202, 362, 338, 296] },
     wing: { width: 27, open: [285, 192, 335, 205, 379, 256], shut: [300, 314, 345, 305, 384, 278] } },
+  ro: { iris: [201, 262, 70], lash: { width: 32, open: [76, 301, 258, 15, 351, 306], shut: [76, 300, 214, 360, 351, 304] } },
 };
+EYES.ro2 = EYES.ro;
 const LID_FRAMES = 6;                                             // frames after the open one; the last is fully shut
 const BLINK_CLOSE = 0.08, BLINK_HOLD = 0.04, BLINK_OPEN = 0.16;   // seconds: lids drop faster than they lift
 const BLINK_GAP = [1.8, 5.5], DOUBLE_BLINK = 0.15;                // seconds between blinks; chance of a quick second one
