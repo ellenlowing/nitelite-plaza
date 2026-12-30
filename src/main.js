@@ -1,5 +1,5 @@
 import * as THREE from 'three/webgpu';
-import { attribute, mix, normalGeometry, positionGeometry, smoothstep, step, texture, uniform, vec2 } from 'three/tsl';
+import { attribute, mix, normalGeometry, positionGeometry, smoothstep, step, texture, triplanarTexture, uniform, vec2 } from 'three/tsl';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
@@ -26,9 +26,9 @@ const CHAR_DEFS = [   // the lobby's characters: each has its own model, mocap d
   // travelGain: his steps cover twice the ground the shared travel setting gives, so his slides read like they do in the video.
   // keepLean: his forward leans are real moves (the crouch at 7 s, the fist swing at 9 s), so the lean fix leaves his torso alone.
   { id: 'dylan', file: 'dylan.glb', label: 'Dylan', height: 73 / 61, def: { startFrame: 82, endFrame: 403, syncEnd: 362, introFrom: 12, beatFrames: 17.476 }, travelGain: 2, keepLean: true,
-    // his outfit from photos of him battling: big pale tee, loose slate pants that stop above black socks, black shoes with three white
+    // his outfit from photos of him battling: big washed pink tee with a faint grain, loose slate pants that stop above black socks, black shoes with three white
     // stripes, and the green event wristband on his right wrist
-    tee: { color: 0xc6d1ca, loose: true, wristband: 0x4fc95a },
+    tee: { color: 0xecb0b4, loose: true, grain: 0.15, wristband: 0x4fc95a },
     pants: { color: 0x39434f, shape: 'straight', shoes: { color: 0x17171a, stripes: 0xf2f2ee } } },
 ];
 const CYPHER = params.get('cypher') !== '0';      // dance cypher: dancers ring the floor and take turns in the middle (?cypher=0 for the free-roam lobby)
@@ -440,6 +440,23 @@ const LOOSE = {    // T-pose metres
   skinFrom: 0.15, band: [0.390, 0.410],                         // where the bare arm starts, and the wristband
   armsOut: 9,                                                   // degrees the arms hang further out when he stands or walks, to clear the wide tee
 };
+// washed-cotton grain: fine specks, a little longer up and down like knitted threads, over soft faded patches. Mid grey leaves the cloth's colour alone
+const GRAIN_TILE = 0.24;                                          // metres of cloth one tile covers
+function grainTexture() {
+  const n = 128, px = new Uint8Array(n * n * 4);
+  let seed = 7; const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647) * 2 - 1;
+  const speck = Float32Array.from({ length: n * n }, rnd), wave = k => Math.sin(k * Math.PI * 2 / n);
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
+    const thread = (speck[y * n + x] + speck[((y + 1) % n) * n + x] + speck[((y + 2) % n) * n + x]) / 1.9;
+    const faded = (wave(x + 9 * wave(2 * y)) + wave(2 * y + 14 * wave(x) + 40) + wave(3 * x - 2 * y + 70)) / 3;
+    const v = Math.min(Math.max(128 + 127 * (0.75 * thread + 0.35 * faded), 0), 255), i = (y * n + x) * 4;
+    px[i] = px[i + 1] = px[i + 2] = v; px[i + 3] = 255;
+  }
+  const t = new THREE.DataTexture(px, n, n);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping; t.minFilter = THREE.LinearMipmapLinearFilter; t.magFilter = THREE.LinearFilter;
+  t.generateMipmaps = true; t.anisotropy = 4; t.needsUpdate = true;      // the mipmaps blend the grain away at a distance, so it never flickers
+  return t;
+}
 function addLooseTee(ch) {
   const body = [];
   let shirt = null, skinColor = null;
@@ -524,8 +541,12 @@ function addLooseTee(ch) {
   g.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(joints, 4));
   g.setAttribute('skinWeight', new THREE.Float32BufferAttribute(weights, 4));
   g.setIndex(index); g.computeVertexNormals();
-  const tee = new THREE.SkinnedMesh(g, new THREE.MeshStandardMaterial({ name: 'mii_loose_tee', color: ch.tee.color, roughness: 0.95, side: THREE.DoubleSide }));
+  const tee = new THREE.SkinnedMesh(g, new THREE.MeshStandardNodeMaterial({ name: 'mii_loose_tee', color: ch.tee.color, roughness: 0.95, side: THREE.DoubleSide }));
   tee.name = 'loose_tee';
+  if (ch.tee.grain) {
+    const grain = triplanarTexture(texture(grainTexture()), null, null, uniform(1 / GRAIN_TILE), positionGeometry, normalGeometry).r;
+    tee.material.colorNode = uniform(tee.material.color).mul(grain.sub(0.5).mul(2 * ch.tee.grain).add(1));
+  }
   tee.position.copy(shirt.position); tee.quaternion.copy(shirt.quaternion); tee.scale.copy(shirt.scale);
   // the body inside: cloth-coloured where the tee covers it, bare arms past that. `tpose` remembers each point's place before stretchBody()
   shirt.geometry.setAttribute('tpose', shirt.geometry.attributes.position.clone());
