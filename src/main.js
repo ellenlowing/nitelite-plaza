@@ -11,6 +11,7 @@ const CHAR_DEFS = [   // the lobby's characters: each has its own model, mocap d
   { id: 'ellen', file: 'mii.glb', label: 'Ellen', def: { startFrame: 158, endFrame: 463, syncEnd: 463, introFrom: 8, beatFrames: 18.15 },
     // her own tee: brown, short sleeves, print on the chest (traced from her reference video)
     wrists: 25,      // her mocap holds both wrists bent about 45 degrees the whole time; straightenWrists() takes that out
+    clearArms: true, // her arms brush through her body in the run-up, waiting and walking; clearArms() moves them just outside it
     tee: { color: 0x7a4a42, print: 'ellen-tee.png' },
     pants: { color: 0x3d3838 } },      // wide charcoal pants, gathered at the ankle
   // Jackie danced to Planet Bump (103 BPM) in the reference video: his own beat is 30*60/103 = 17.476 frames. The synced start is the
@@ -648,6 +649,7 @@ function prepClips() {
     for (let i = 0; i < t.values.length; i += 4) { q.fromArray(t.values, i).slerp(q0, WALK_ELBOW_RELAX).toArray(t.values, i); }
   }
   out.idle = clipsByName.stand;
+  if (ctx.clearArms) { out.idle = out.idle.clone(); clearArms(out.idle); clearArms(out.walk); }
   ctx.still = Math.max(roomFor(out.walk), roomFor(out.idle));
   // dances: trim the lead-in, loop it cleanly, pull the root back so dancers stay near where they stopped
   for (const name of danceNames) out[name] = buildDance(name);
@@ -689,9 +691,103 @@ function buildDance(name) {
       }
     }
     postureFix(clip);
+    if (ctx.clearArms) clearArms(clip, startFrame - clipStart);
     groundClamp(clip);
     (ctx.rooms ??= {})[name] = roomFor(clip);
     return clip;
+}
+// A Mii's body is rounder than the dancer's, so mocap arms held close to it cut through. For the first `frames` frames of a clip
+// (or all of a looping one), swing // each arm from the shoulder until it lies on the body's
+// surface and no further, eased over time; an arm that is already clear is left alone.
+const ARM_R = 0.041, FIST_R = 0.056, FIST_AT = 0.05, HIP_ROOM = 0.018;     // forearm and fist sizes, wrist to the middle of the fist, extra room for the pants
+const CLEAR_EASE = 8;                                                     // frames the fix fades out over once the dance has started
+function clearArms(clip, frames = Infinity) {
+  const loops = frames === Infinity;
+  const { root, pose } = getRig(), V = () => new THREE.Vector3();
+  let shirt = null; root.traverse(o => { if (o.isSkinnedMesh && o.material.name === 'mii_shirt') shirt = o; });
+  if (!shirt || frames <= 0) return;
+  const fresh = () => pose(clipsByName.stand, 0);          // the rig caches the clip it is on, so step off it to pick up changed keys
+  fresh();
+  // the torso's outline in the T-pose: half width, front and back every 3 cm of height
+  const { position: P, skinIndex: J, skinWeight: W } = shirt.geometry.attributes, { bones: B, boneInverses: inv } = shirt.skeleton;
+  const STEP = 0.03, outline = new Map(), v = V();
+  for (let i = 0; i < P.count; i++) {
+    let top = 0; for (let k = 1; k < 4; k++) if (W.getComponent(i, k) > W.getComponent(i, top)) top = k;
+    if (!/hip|spine/.test(B[J.getComponent(i, top)].name)) continue;
+    v.fromBufferAttribute(P, i);
+    const row = Math.round(v.y / STEP), o = outline.get(row) ?? [0, 0, 0];
+    outline.set(row, [Math.max(o[0], Math.abs(v.x)), Math.max(o[1], v.z), Math.max(o[2], -v.z)]);
+  }
+  const rows = [...outline.keys()], waist = Math.min(...rows), neck = Math.max(...rows.filter(r => outline.get(r)[0] > 0.1));
+  const core = ['hip', 'spine001', 'spine002'].map(n => { const i = B.findIndex(b => b.name === n), rest = inv[i].clone().invert(); return { b: B[i], rest, back: inv[i], y: V().setFromMatrixPosition(rest).y }; });
+  const out = (p, r, sum) => {                             // add the shortest way out of the torso for a ball at p; returns how deep it was
+    let deep = 0; const way = V();
+    core.forEach((c, k) => {
+      const q = p.clone().applyMatrix4(c.inv);             // where p would be in the T-pose
+      if (q.y < (k ? c.y - STEP : (waist - 3) * STEP) || q.y > (k < 2 ? core[k + 1].y + STEP : (neck + 1) * STEP)) return;
+      const o = outline.get(Math.min(Math.max(Math.round(q.y / STEP), waist), neck));
+      const a = o[0] + r + (q.y < waist * STEP ? HIP_ROOM : 0), b = (q.z > 0 ? o[1] : o[2]) + r, d = Math.hypot(q.x / a, q.z / b);
+      if (d >= 1) return;
+      const n = V().set(q.x / (a * a), 0, q.z / (b * b)); if (n.lengthSq() < 1e-6) n.set(0, 0, 1);
+      n.normalize();                                       // slide along n until it reaches the outline
+      const A = (n.x / a) ** 2 + (n.z / b) ** 2, H = q.x * n.x / (a * a) + q.z * n.z / (b * b), len = (-H + Math.sqrt(H * H + A * (1 - d * d))) / A;
+      if (len > deep) { deep = len; way.copy(q.addScaledVector(n, len).applyMatrix4(c.fwd)).sub(p); }
+    });
+    if (deep) sum.add(way);
+    return deep;
+  };
+  const last = Math.round(clip.duration * 30), nF = last + 1, end = Math.min(frames + CLEAR_EASE, last);
+  const arms = SIDES.map(s => ({ bones: ARM.map(n => root.getObjectByName(n + s)), wrist: [], elbow: [] }));
+  const frame = f => { pose(clip, Math.min(f / 30, clip.duration)); for (const c of core) { c.inv = c.rest.clone().multiply(c.b.matrixWorld.clone().invert()); c.fwd = c.inv.clone().invert(); } };
+  // turn the whole arm from the shoulder, so the elbow stays exactly as bent as in the mocap: the wrist goes toward H + dw, the elbow toward E + de
+  const swing = (bones, base, S, E, H, dw, de) => {
+    bones[0].quaternion.copy(base); bones[0].updateWorldMatrix(false, true);
+    const q = new THREE.Quaternion().setFromUnitVectors(H.clone().sub(S).normalize(), H.clone().add(dw).sub(S).normalize());
+    const axis = H.clone().sub(S).applyQuaternion(q).normalize(), flat = x => x.addScaledVector(axis, -x.dot(axis));
+    const from = flat(E.clone().sub(S).applyQuaternion(q)), to = flat(from.clone().add(de)), far = from.length();
+    const roll = Math.atan2(V().crossVectors(from, to).dot(axis), from.dot(to)) * THREE.MathUtils.smoothstep(far, 0.005, 0.03);   // a straight arm has no elbow to roll
+    turnBone(bones[0], q.premultiply(new THREE.Quaternion().setFromAxisAngle(axis, roll)));
+  };
+  const chest = core[2].b, turn = new THREE.Quaternion();
+  for (let f = 0; f <= end; f++) {
+    frame(f); chest.getWorldQuaternion(turn).invert();
+    for (const a of arms) {
+      const [S, E, H] = a.bones.map(posOf), dw = V(), de = V(), base = a.bones[0].quaternion.clone();
+      for (let pass = 0; pass < 12; pass++) {
+        const e = posOf(a.bones[1]), h = posOf(a.bones[2]), fist = V().set(0, FIST_AT, 0).applyMatrix4(a.bones[2].matrixWorld), w = V(), x = V();
+        let deep = Math.max(out(fist, FIST_R, w), out(h, ARM_R, w), out(e.clone().lerp(h, 0.6), ARM_R, w), out(e.clone().lerp(h, 0.3), ARM_R, x), out(e, ARM_R, x));
+        if (deep < 0.002) break;
+        dw.addScaledVector(w, 0.45); de.addScaledVector(x, 0.8); if (!w.lengthSq()) dw.addScaledVector(x, 0.25);
+        swing(a.bones, base, S, E, H, dw, de);
+      }
+      a.bones[0].quaternion.copy(base);                    // the mixer skips bones whose keys don't change, so hand it back as it left it
+      a.wrist.push(dw.applyQuaternion(turn)); a.elbow.push(de.applyQuaternion(turn));      // kept relative to the chest, so easing survives her turns
+    }
+  }
+  // ease: hold each push a little longer than it is needed, then smooth
+  const smooth = list => {
+    const n = list.length, at = i => list[loops ? (i + n) % n : Math.min(Math.max(i, 0), n - 1)];
+    const held = list.map((_, i) => { let m = at(i); for (let k = -2; k <= 2; k++) if (at(i + k).length() > m.length()) m = at(i + k); return m; });
+    return list.map((_, i) => { const s = V(); let t = 0; for (let k = -8; k <= 8; k++) { const w = Math.exp(-k * k / 18); s.addScaledVector(held[loops ? (i + k + n) % n : Math.min(Math.max(i + k, 0), n - 1)], w); t += w; } return s.divideScalar(t); });
+  };
+  for (const a of arms) { a.wrist = smooth(a.wrist); a.elbow = smooth(a.elbow); }
+  const tracks = arms.map(a => clip.tracks.find(t => t.name === a.bones[0].name + '.quaternion'));
+  if (tracks.some(t => !t)) return;
+  const times = new Float32Array(nF), vals = tracks.map(() => new Float32Array(nF * 4));
+  for (let f = 0; f < nF; f++) {
+    times[f] = Math.min(f / 30, clip.duration); frame(f); chest.getWorldQuaternion(turn);
+    const fade = loops ? 1 : 1 - THREE.MathUtils.smoothstep(f, frames, end);
+    arms.forEach((a, i) => {
+      const base = a.bones[0].quaternion.clone();
+      if (f <= end && fade > 0) {
+        const dw = a.wrist[f].clone().applyQuaternion(turn).multiplyScalar(fade), de = a.elbow[f].clone().applyQuaternion(turn).multiplyScalar(fade);
+        if (dw.length() + de.length() > 1e-4) swing(a.bones, base, ...a.bones.map(posOf), dw, de);
+      }
+      a.bones[0].quaternion.toArray(vals[i], f * 4); a.bones[0].quaternion.copy(base);
+    });
+  }
+  tracks.forEach((t, i) => { t.times = times; t.values = vals[i]; });
+  fresh();
 }
 // how far from the spot she stands on any part of the body gets during a clip, metres
 function roomFor(clip) {
