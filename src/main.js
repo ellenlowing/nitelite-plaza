@@ -44,14 +44,15 @@ const CHAR_DEFS = [   // the lobby's characters: each has its own model, mocap d
     pants: { color: 0x6b737d, shape: 'sweats', shoes: { color: 0x131316 } } },
   // Ro danced to Planet Bump too (his video's audio starts 33.457 s into the track, and mocap frame f is video time (f - 3) / 30 s).
   // Two eight-counts from half a beat before the "1" at 3.27 s take him to 372, then he jumps: his heels meet at 383, on the next "1".
-  { id: 'ro', file: 'ro.glb', label: 'Ro', height: 1.7 / 1.549, def: { startFrame: 92, endFrame: 398, syncEnd: 372, introFrom: 12, beatFrames: 17.476 } },
+  // hidden: out of the lobby for now (his model isn't loaded either); delete the flag to bring him back.
+  { id: 'ro', file: 'ro.glb', label: 'Ro', hidden: true, height: 1.7 / 1.549, def: { startFrame: 92, endFrame: 398, syncEnd: 372, introFrom: 12, beatFrames: 17.476 } },
   // The same Ro with his second take, also to Planet Bump: his video's audio starts 49.026 s into the track, mocap frame f is video time (f - 3) / 30 s.
   // The "1" at 1.68 s puts the synced start at 45; two eight-counts take him to 324, then his hands come down from behind his head.
   { id: 'ro2', file: 'ro2.glb', label: 'Ro 2', height: 1.7 / 1.549, def: { startFrame: 45, endFrame: 339, syncEnd: 324, introFrom: 5, beatFrames: 17.476, rev: 2 } },
-];
+].filter(c => !c.hidden);
 const CYPHER = params.get('cypher') !== '0';      // dance cypher: dancers ring the floor and take turns in the middle (?cypher=0 for the free-roam lobby)
 const CYPHER_R = 2.8;                               // ring radius, metres
-const DANCER_COUNT = Math.min(Math.max(parseInt(params.get('n') || String(CYPHER ? 6 : CHAR_DEFS.length), 10) || 1, 1), 40);
+const DANCER_COUNT = Math.min(Math.max(parseInt(params.get('n') || String(CHAR_DEFS.length), 10) || 1, 1), 40);   // one of each character; ?n=6 brings doubles back
 
 // ---------- tunables ----------
 const WALK_SPEED = 0.75;      // m/s, matched to the walk cycle's stride
