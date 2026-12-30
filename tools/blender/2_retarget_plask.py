@@ -5,13 +5,20 @@
 # ROOT_PATH replaces the take's sideways and forward/back movement with a path measured from the footage: a csv with one "x,y" row in
 # performer metres per mocap frame (x = performer's left, y = away from the camera). Plask guesses depth badly from a single camera.
 # CHEST_HANDS=353:358:369:373 joins the hands in front of the chest: start blending, joined, start leaving, back on the mocap.
-# ARM_KEYS=arms.json overrides arm directions around given frames, where the mocap misread them or a move should be bigger (see dylan_arm_keys.json).
+# ARM_KEYS=arms.json overrides limb directions around given frames, where the mocap misread them or a move should be bigger (see dylan_arm_keys.json).
+# A pass is for an arm unless it says "limb": "leg" or "limb": "torso" (see ro_pose_keys.json).
+# EXTEND=379:398 drops the mocap after the first frame and holds that pose up to the second, for a take that Plask cut short; key the limbs over it.
+# HAND_CAP=25 limits how far (degrees) a hand bends away from its forearm; Plask tends to over-bend the wrists.
+# PLANT=366:398 keeps the lower foot exactly on the floor between these frames, except during JUMPS.
 import bpy, math, json, os
 from mathutils import Matrix, Vector
 FBX = os.environ["FBX"]; OUT = os.environ["OUT"]; WALK_FROM = os.environ["WALK_FROM"]
 JUMPS = [tuple(float(v) for v in j.split(":")) for j in os.environ.get("JUMPS", "").split(",") if j]
 CHEST = [float(v) for v in os.environ.get("CHEST_HANDS", "").split(":") if v]
 PATH = [[float(v) for v in l.split(",")] for l in open(os.environ["ROOT_PATH"]) if l.strip() and l[0] != "#"] if os.environ.get("ROOT_PATH") else None
+EXTEND = [int(v) for v in os.environ.get("EXTEND", "").split(":") if v]
+PLANT = [int(v) for v in os.environ.get("PLANT", "").split(":") if v]
+HAND_CAP = math.radians(float(os.environ.get("HAND_CAP", "180")))
 GROUND_WIN = int(os.environ.get("GROUND_WIN", "5"))      # frames either side used to find the floor
 assert os.path.abspath(OUT) != bpy.data.filepath
 sc = bpy.context.scene; m = bpy.data.objects["Mii Armature"]
@@ -38,6 +45,8 @@ names = sorted({x for c in chain for x in c[1:]})
 frames = []
 for f in range(f0, f1 + 1):
     sc.frame_set(f); frames.append({n: s.matrix_world @ s.pose.bones[P + n].head for n in names})
+if EXTEND:
+    frames = frames[:EXTEND[0] - f0 + 1]; frames += [{n: v.copy() for n, v in frames[-1].items()} for _ in range(EXTEND[1] - EXTEND[0])]; f1 = EXTEND[1]
 if PATH:
     assert len(PATH) == len(frames), (len(PATH), len(frames))
     for w, (x, y) in zip(frames, PATH):
@@ -50,10 +59,12 @@ if os.environ.get("ARM_KEYS"):
         def lane(values): return lambda f: next((a + (b - a) * (f - t0) / (t1 - t0) for t0, t1, a, b in zip(at, at[1:], values, values[1:]) if t0 <= f <= t1), values[0] if f < at[0] else values[-1])
         def eased(fn, f): return (fn(f - 1) + fn(f) * 2 + fn(f + 1)) / 4
         weight = lane([float(len(k) > 1) for k in keys])
-        for i, bone in enumerate(("bicep", "forearm", "hand")):
+        limb = {"arm": ("bicep", "forearm", "hand"), "leg": ("thigh", "calf", "foot"), "torso": ("spine.001", "spine.002", "neck", "head")}[p.get("limb", "arm")]
+        for i, bone in enumerate(limb):
             dirs = [Vector(k[min(i + 1, len(k) - 1)]).normalized() if len(k) > 1 else None for k in keys]
-            dirs[0], dirs[-1] = dirs[1], dirs[-2]
-            for f in span: ARMS[f, f"{bone}.{p['side']}"] = (eased(weight, f), eased(lane(dirs), f).normalized())
+            if dirs[0] is None: dirs[0] = dirs[1]
+            if dirs[-1] is None: dirs[-1] = dirs[-2]       # a pass that ends on a full key holds it to the end of the take
+            for f in span: ARMS[f, f"{bone}.{p['side']}" if "side" in p else bone] = (eased(weight, f), eased(lane(dirs), f).normalized())
 def smooth(u): u = min(max(u, 0.0), 1.0); return u * u * (3 - 2 * u)
 def chest_hands(f): return min(smooth((f - CHEST[0]) / (CHEST[1] - CHEST[0])), 1 - smooth((f - CHEST[2]) / (CHEST[3] - CHEST[2]))) if CHEST else 0.0
 def jump(f):
@@ -112,6 +123,9 @@ for fi, Wp in enumerate(frames):
         b3 = base_m.to_3x3().normalized()
         cur = b3 @ Vector((0, 1, 0)); d = (Wp[b] - Wp[a]).normalized()
         if n[:-2] in ("collar", "bicep", "forearm", "hand") and chest_hands(f) > 0: d = d.slerp(chest_arm(n, M, base_m), chest_hands(f))
+        if n.startswith("hand"):
+            arm = M[n.replace("hand", "forearm")].to_3x3().normalized() @ Vector((0, 1, 0)); bend = arm.angle(d)
+            if bend > HAND_CAP: d = arm.slerp(d, HAND_CAP / bend)
         w, aim = ARMS.get((f, n), (0, None))
         if w > 0: d = d.slerp(aim, w)
         new3 = cur.rotation_difference(d).to_matrix() @ b3
@@ -131,6 +145,13 @@ for fi, Wp in enumerate(frames):
 def around(v, i): return v[max(0, i - GROUND_WIN):i + GROUND_WIN + 1]
 floor = [min(around(ankles, i)) for i in range(len(ankles))]
 floor = [sum(around(floor, i)) / len(around(floor, i)) for i in range(len(floor))]
+if PLANT:
+    raw = list(ankles)
+    for a, b, h in JUMPS:                           # in the air the floor carries on from the takeoff to the landing
+        for f in range(math.ceil(a), math.floor(b) + 1):
+            u = (f - a) / (b - a); raw[f - f0] = ankles[math.floor(a) - f0] * (1 - u) + ankles[math.ceil(b) - f0] * u
+    for i in range(len(floor)):
+        w = min(smooth((f0 + i - PLANT[0]) / 5), 1 - smooth((f0 + i - PLANT[1]) / 5)); floor[i] += (raw[i] - floor[i]) * w
 stand = rest["foot.L"].translation.z; pc = m.pose.bones["COG"]; inv = rest["COG"].to_3x3().inverted()
 for i, d in enumerate(deltas):
     pc.location = inv @ (d + Vector((0, 0, stand - floor[i] + k * jump(f0 + i)))); pc.keyframe_insert("location", frame=f0 + i)
