@@ -545,6 +545,18 @@ function addCap(ch) {
   const cap = new THREE.Mesh(g, m);
   cap.name = 'cap'; root.add(cap); cap.position.copy(root.worldToLocal(v.set(0, 0, 0))); root.updateMatrixWorld(true);
   head.attach(cap);
+  // 3) hair under the opening: his own fringe is parted there, so a hair-coloured shell just inside the crown covers the forehead
+  let hair = null; root.getObjectByName('EXP_hair')?.traverse(o => { if (o.isMesh) hair = o.material; });
+  if (!hair) return;
+  const shell = new THREE.BufferGeometry(), spots = [], faces = [], COLS = 32, LINES = 12;
+  for (let r = 0; r <= LINES; r++) for (let c = 0; c <= COLS; c++) {
+    const t = (c / COLS - 0.5) * 1.2, u = 0.02 + r / LINES * 0.55, k = ring(u) * 0.97, edge = edgeY(CAP.z + CAP.rz * Math.cos(t));
+    spots.push(CAP.rx * k * Math.sin(t), edge + u * (CAP.top - edge), CAP.z + CAP.rz * k * Math.cos(t));
+    if (r < LINES && c < COLS) { const a = r * (COLS + 1) + c, b = a + COLS + 1; faces.push(a, a + 1, b, a + 1, b + 1, b); }
+  }
+  shell.setAttribute('position', new THREE.Float32BufferAttribute(spots, 3)); shell.setIndex(faces); shell.computeVertexNormals();
+  const under = new THREE.Mesh(shell, hair);
+  under.name = 'cap_hair'; cap.add(under);
 }
 for (const ch of CHARS) if (ch.cap) addCap(ch);
 
