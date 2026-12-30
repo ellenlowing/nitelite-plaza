@@ -24,7 +24,7 @@ const CHAR_DEFS = [   // the lobby's characters: each has its own model, mocap d
   { id: 'ro', file: 'ro.glb', label: 'Ro', height: 1.7 / 1.549, def: { startFrame: 92, endFrame: 398, syncEnd: 372, introFrom: 12, beatFrames: 17.476 } },
   // The same Ro with his second take, also to Planet Bump: his video's audio starts 49.026 s into the track, mocap frame f is video time (f - 3) / 30 s.
   // The "1" at 1.68 s puts the synced start at 45; two eight-counts take him to 324, then his hands come down from behind his head.
-  { id: 'ro2', file: 'ro2.glb', label: 'Ro 2', height: 1.7 / 1.549, def: { startFrame: 45, endFrame: 339, syncEnd: 324, introFrom: 5, beatFrames: 17.476 } },
+  { id: 'ro2', file: 'ro2.glb', label: 'Ro 2', height: 1.7 / 1.549, def: { startFrame: 45, endFrame: 339, syncEnd: 324, introFrom: 5, beatFrames: 17.476, rev: 2 } },
 ];
 const CYPHER = params.get('cypher') !== '0';      // dance cypher: dancers ring the floor and take turns in the middle (?cypher=0 for the free-roam lobby)
 const CYPHER_R = 2.8;                               // ring radius, metres
