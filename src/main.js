@@ -52,7 +52,7 @@ const CHAR_DEFS = [   // the lobby's characters: each has its own model, mocap d
   // JC's video plays a song we don't have: 102 BPM by its snares, so 17.647 mocap frames a beat. Mocap frame f is video time (f - 1) / 30 s. Its snares
   // put an eight-count's "1" at 0.04 s, on his opening kick, and the next at 4.74 s (frame 143.4), where his second phrase starts. As with Killab the
   // synced start is 1.5 beats before that second "1", at 117, and `introSync` keeps him on the beat from his first frame. The take ends on the last count.
-  { id: 'jc', file: 'jc.glb', label: 'JC', def: { startFrame: 117, endFrame: 284, syncEnd: 284, introFrom: 2, beatFrames: 17.647 }, introSync: true, keepLean: 'all' },
+  { id: 'jc', file: 'jc.glb', label: 'JC', height: 1.73 / 1.549, def: { startFrame: 117, endFrame: 284, syncEnd: 284, introFrom: 2, beatFrames: 17.647 }, introSync: true, keepLean: 'all' },
 ].filter(c => !c.hidden);
 const CYPHER = params.get('cypher') !== '0';      // dance cypher: dancers ring the floor and take turns in the middle (?cypher=0 for the free-roam lobby)
 const CYPHER_R = 2.8;                               // ring radius, metres
