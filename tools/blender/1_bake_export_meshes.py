@@ -5,6 +5,7 @@
 import bpy, numpy as np, os, json
 sc=bpy.context.scene; m=bpy.data.objects["Mii Armature"]
 if bpy.context.mode!='OBJECT': bpy.ops.object.mode_set(mode='OBJECT')     # the file may have been saved in pose mode
+m.location=(0,0,0)     # a Mii that was nudged in the viewport (JC's was 15 cm low) would otherwise stand off its spot, in the floor when idle or walking
 OUT=os.environ["TEX_DIR"]; os.makedirs(OUT,exist_ok=True)
 BLEND_OUT=os.environ["OUT"]; assert os.path.abspath(BLEND_OUT)!=bpy.data.filepath
 log={}

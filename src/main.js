@@ -49,6 +49,10 @@ const CHAR_DEFS = [   // the lobby's characters: each has its own model, mocap d
   // The same Ro with his second take, also to Planet Bump: his video's audio starts 49.026 s into the track, mocap frame f is video time (f - 3) / 30 s.
   // The "1" at 1.68 s puts the synced start at 45; two eight-counts take him to 324, then his hands come down from behind his head.
   { id: 'ro2', file: 'ro2.glb', label: 'Ro 2', height: 1.7 / 1.549, def: { startFrame: 45, endFrame: 339, syncEnd: 324, introFrom: 5, beatFrames: 17.476, rev: 2 } },
+  // JC's video plays a song we don't have: 102 BPM by its snares, so 17.647 mocap frames a beat. Mocap frame f is video time (f - 1) / 30 s. Its snares
+  // put an eight-count's "1" at 0.04 s, on his opening kick, and the next at 4.74 s (frame 143.4), where his second phrase starts. As with Killab the
+  // synced start is 1.5 beats before that second "1", at 117, and `introSync` keeps him on the beat from his first frame. The take ends on the last count.
+  { id: 'jc', file: 'jc.glb', label: 'JC', height: 1.73 / 1.549, def: { startFrame: 117, endFrame: 284, syncEnd: 284, introFrom: 2, beatFrames: 17.647 }, introSync: true, keepLean: 'all' },
 ].filter(c => !c.hidden);
 const CYPHER = params.get('cypher') !== '0';      // dance cypher: dancers ring the floor and take turns in the middle (?cypher=0 for the free-roam lobby)
 const CYPHER_R = 2.8;                               // ring radius, metres
@@ -862,6 +866,7 @@ const EYES = {
   dylan: { lash: { width: 39, open: [66, 292, 225, 106, 338, 291], shut: [66, 300, 202, 362, 338, 296] },
     wing: { width: 27, open: [285, 192, 335, 205, 379, 256], shut: [300, 314, 345, 305, 384, 278] } },
   killab: { ring: [235, 257, 142, 115, 32], lash: { width: 44, open: [104, 220, 235, 100, 366, 220], shut: [104, 268, 235, 400, 366, 268] } },
+  jc: { ring: [226, 266, 128, 84, 40], lash: { width: 36, open: [98, 254, 226, 134, 354, 254], shut: [98, 262, 226, 400, 354, 262] } },
   ro: { iris: [201, 262, 70], lash: { width: 32, open: [76, 301, 258, 15, 351, 306], shut: [76, 300, 214, 360, 351, 304] } },
 };
 EYES.ro2 = EYES.ro;
