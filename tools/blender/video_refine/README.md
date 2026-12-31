@@ -11,3 +11,10 @@ Run in one working folder holding `m.fbx`, `v.mp4` and MediaPipe's `pose.task` (
 5. `splice.py character.glb dance.glb out.glb` puts the dance on another character's glb.
 
 Output frame = video frame (30 fps, from 0) + 1. On the page the character needs `keepLean: true`, and the head-lean fix in `postureFix` skipped too.
+
+## JC
+
+`jc_joints.npz` is his take, matched the same way (video frame = mocap frame - 1.5; knee drops, crouch and spin legs keyed by eye because the tracker swapped his legs).
+Export: `JOINTS=jc_joints.npz HAND_CAP=25 ARM_KEYS=../jc_pose_keys.json WALK_FROM=... OUT=...` with `2_retarget_plask.py`, then `3_export_glb.py`.
+`clear_head.py stage2.blend keys.json` made the arm keys: run it on a stage 2 blend exported without them. It bends raised arms as little as needed to keep the hands outside the Mii's head
+(frame windows `WIN` at the top are his).
